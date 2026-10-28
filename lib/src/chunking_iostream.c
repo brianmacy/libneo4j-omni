@@ -16,6 +16,7 @@
  */
 #include "../../config.h"
 #include "chunking_iostream.h"
+#include <stdbool.h>
 #include "util.h"
 #include <assert.h>
 #include <limits.h>
@@ -120,7 +121,9 @@ ssize_t chunking_read(neo4j_iostream_t *self, void *buf, size_t nbyte)
         unsigned int iovcnt;
         size_t l;
 
-        if (ios->rcv_chunk_remaining == 0)
+        // 0 only before the FIRST chunk header of a message (see the NOOP skip below)
+        bool message_start = (ios->rcv_chunk_remaining == 0);
+        if (message_start)
         {
             iov[0].iov_base = &length;
             iov[0].iov_len = sizeof(length);
@@ -166,6 +169,14 @@ ssize_t chunking_read(neo4j_iostream_t *self, void *buf, size_t nbyte)
         // we received a complete chunk and the next chunk length
         received += ios->rcv_chunk_remaining;
         assert((result - ios->rcv_chunk_remaining) == sizeof(length));
+
+        // A zero length BEFORE any chunk of this message is a Bolt NOOP (keep-alive, sent between messages by Bolt 4.1+
+        // servers while a statement runs past server.bolt.connection_keep_alive): skip it and read the next header.
+        // Treating it as an empty message made the connection report "Connection closed" and the next RESET EPROTO.
+        if (length == 0 && message_start)
+        {
+            continue;
+        }
 
         // if the next chunk length is zero, then we're done
         if (length == 0)
@@ -229,6 +240,8 @@ ssize_t chunking_readv(neo4j_iostream_t *self,
     ssize_t received = 0;
     do
     {
+        // 0 only before the FIRST chunk header of a message (see the NOOP skip below)
+        bool message_start = (ios->rcv_chunk_remaining == 0);
         // populate riov with enough to read whatever is left
         // for the current chunk
         unsigned int riovcnt = iov_limit(riov, diov, iovcnt,
@@ -267,6 +280,12 @@ ssize_t chunking_readv(neo4j_iostream_t *self,
         received += ios->rcv_chunk_remaining;
         iovcnt = iov_skip(diov, diov, iovcnt, ios->rcv_chunk_remaining);
         assert((result - ios->rcv_chunk_remaining) == sizeof(length));
+
+        // Bolt NOOP before the message's first chunk: skip it (see chunking_read)
+        if (length == 0 && message_start)
+        {
+            continue;
+        }
 
         // if the next chunk length is zero, then we're done
         if (length == 0)
