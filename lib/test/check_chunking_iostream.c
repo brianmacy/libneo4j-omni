@@ -145,6 +145,59 @@ START_TEST (receive_multiple_chunks_in_multiple_vectors)
 END_TEST
 
 
+START_TEST (receive_skips_noop_chunks_before_a_message)
+{
+    // Bolt 4.1+ servers send NOOP (a bare zero-length chunk) BETWEEN messages as a keep-alive while a statement runs
+    // longer than server.bolt.connection_keep_alive (Neo4j 5 default 1m). A NOOP is not an empty message: the reader
+    // must skip it and deliver the next real message. Before the fix the NOOP ended the message with 0 bytes, which the
+    // connection reported as "Connection closed" (NEO4J_CONNECTION_CLOSED) and the following RESET as errno=71.
+    uint16_t length = 0;
+    rb_append(rb, &length, sizeof(length)); // NOOP
+    rb_append(rb, &length, sizeof(length)); // NOOP
+    length = htons(16);
+    rb_append(rb, &length, sizeof(length));
+    rb_append(rb, "0123456789abcdef", 16);
+    length = 0;
+    rb_append(rb, &length, sizeof(length)); // end of message
+
+    char chunk[16];
+    size_t n = neo4j_ios_read(chunking_stream, chunk, 16);
+    ck_assert_int_eq(n, 16);
+    ck_assert(memcmp(chunk, "0123456789abcdef", 16) == 0);
+
+    n = neo4j_ios_read(chunking_stream, chunk, 16);
+    ck_assert_int_eq(n, 0);
+    ck_assert(rb_is_empty(rb));
+}
+END_TEST
+
+
+START_TEST (receivev_skips_noop_chunks_before_a_message)
+{
+    uint16_t length = 0;
+    rb_append(rb, &length, sizeof(length)); // NOOP
+    length = htons(6);
+    rb_append(rb, &length, sizeof(length));
+    rb_append(rb, "012345", 6);
+    length = 0;
+    rb_append(rb, &length, sizeof(length)); // end of message
+
+    struct iovec iov[2];
+    char iov1[4];
+    iov[0].iov_base = iov1;
+    iov[0].iov_len = 4;
+    char iov2[8];
+    iov[1].iov_base = iov2;
+    iov[1].iov_len = 8;
+    size_t n = neo4j_ios_readv(chunking_stream, iov, 2);
+    ck_assert_int_eq(n, 6);
+    ck_assert(memcmp(iov1, "0123", 4) == 0);
+    ck_assert(memcmp(iov2, "45", 2) == 0);
+    ck_assert(rb_is_empty(rb));
+}
+END_TEST
+
+
 START_TEST (receive_broken_chunk)
 {
     uint16_t length = htons(16);
@@ -743,6 +796,8 @@ TCase* chunking_iostream_tcase(void)
     tcase_add_test(tc, receive_partial_chunk);
     tcase_add_test(tc, receive_multiple_chunks);
     tcase_add_test(tc, receive_multiple_chunks_in_multiple_vectors);
+    tcase_add_test(tc, receive_skips_noop_chunks_before_a_message);
+    tcase_add_test(tc, receivev_skips_noop_chunks_before_a_message);
     tcase_add_test(tc, receive_broken_chunk);
     tcase_add_test(tc, receive_broken_sequence);
     tcase_add_test(tc, write_nothing);
