@@ -1058,6 +1058,22 @@ int receive_responses(neo4j_connection_t *connection, const unsigned int *condit
         // request callback executed here
         int result = request->receive(request->cdata, type, argv, argc);
         int errsv = errno;
+	// Initialize before neo4j_string_value: if argv[0] is not a map, or lacks "code"/"message", neo4j_map_get
+	// yields neo4j_null and neo4j_string_value returns NULL WITHOUT writing the buffer, so the %s trace below
+	// would read uninitialized stack. A leading NUL keeps the trace safe.
+	char code[128];
+	code[0] = '\0';
+	char msg[256];
+	msg[0] = '\0';
+	// A message with no fields (IGNORED, or SUCCESS sent with none) has argc == 0 and argv == NULL: reading
+	// argv[0] then is a NULL dereference. A killed connection makes the server answer a PULL with IGNORED, the
+	// callback rejects it (-1, EPROTO), and this trace SIGSEGVed. Read the fields BEFORE pop_request: it drains
+	// req->_mpool, which owns argv when the request kept its default pool (request->mpool == &req->_mpool).
+	if (result < 0 && argc > 0 && argv != NULL)
+	{
+	    neo4j_string_value(neo4j_map_get(argv[0],"code"),code,sizeof(code));
+	    neo4j_string_value(neo4j_map_get(argv[0],"message"),msg,sizeof(msg));
+	}
         if (result <= 0)
         {
             pop_request(connection);
@@ -1065,15 +1081,6 @@ int receive_responses(neo4j_connection_t *connection, const unsigned int *condit
         }
         if (result < 0)
         {
-	    // Initialize before neo4j_string_value: if argv[0] is not a map, or lacks "code"/"message", neo4j_map_get
-	    // yields neo4j_null and neo4j_string_value returns NULL WITHOUT writing the buffer, so the %s trace below
-	    // would read uninitialized stack. A leading NUL keeps the trace safe.
-	    char code[128];
-	    code[0] = '\0';
-	    neo4j_string_value(neo4j_map_get(argv[0],"code"),code,sizeof(code));
-	    char msg[256];
-	    msg[0] = '\0';
-	    neo4j_string_value(neo4j_map_get(argv[0],"message"),msg,sizeof(msg));
 	    connection->failed = true;
 	    neo4j_log_trace(connection->logger,
 			    "Connection failed in request->receive() (receive_responses) on %p\nFailure code was: %s\nMessage was: %s",

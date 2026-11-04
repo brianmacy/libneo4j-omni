@@ -470,6 +470,32 @@ START_TEST (test_run_returns_failure_during_streaming)
 END_TEST
 
 
+/*
+ * An IGNORED reply to PULL with no earlier FAILURE (what Neo4j sends when the
+ * connection is killed server side mid-fetch) is a protocol error: the PULL
+ * callback returns -1 with EPROTO. IGNORED carries no fields (argc == 0,
+ * argv == NULL), so receive_responses must not read argv[0] for its failure
+ * trace. It did, and the fetch SIGSEGVed.
+ */
+START_TEST (test_run_fails_on_unexpected_ignored_during_streaming)
+{
+    neo4j_result_stream_t *results = neo4j_run(connection, "RETURN 1", neo4j_null);
+    ck_assert_ptr_ne(results, NULL);
+
+    queue_run_success(server_ios); // RUN
+    queue_record(server_ios); // PULL_ALL
+    queue_message(server_ios, NEO4J_IGNORED_MESSAGE, NULL, 0); // PULL_ALL
+
+    ck_assert_ptr_ne(neo4j_fetch_next(results), NULL);
+    ck_assert_ptr_eq(neo4j_fetch_next(results), NULL);
+    ck_assert_int_eq(errno, EPROTO);
+    ck_assert_int_eq(neo4j_check_failure(results), EPROTO);
+
+    ck_assert_int_eq(neo4j_close_results(results), 0);
+}
+END_TEST
+
+
 START_TEST (test_run_skips_results_after_connection_close)
 {
     neo4j_result_stream_t *results = neo4j_run(connection, "RETURN 1", neo4j_null);
@@ -782,6 +808,7 @@ TCase* result_stream_tcase(void)
     tcase_add_test(tc, test_run_returns_plan);
     tcase_add_test(tc, test_run_returns_failure_when_statement_fails);
     tcase_add_test(tc, test_run_returns_failure_during_streaming);
+    tcase_add_test(tc, test_run_fails_on_unexpected_ignored_during_streaming);
     tcase_add_test(tc, test_run_skips_results_after_connection_close);
     tcase_add_test(tc, test_run_skips_results_after_connection_reset);
     tcase_add_test(tc, test_run_returns_same_failure_after_connection_close);
