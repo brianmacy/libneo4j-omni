@@ -34,6 +34,7 @@ neo4j_transaction_t *neo4j_begin_tx(neo4j_connection_t *connection, int tx_timeo
 int neo4j_commit(neo4j_transaction_t *tx);
 int neo4j_rollback(neo4j_transaction_t *tx);
 neo4j_result_stream_t *neo4j_run_in_tx(neo4j_transaction_t *tx, const char *statement, neo4j_value_t params);
+neo4j_result_stream_t *neo4j_run_in_tx_deferred(neo4j_transaction_t *tx, const char *statement, neo4j_value_t params);
 bool neo4j_tx_is_open(neo4j_transaction_t *tx);
 int neo4j_tx_expired(neo4j_transaction_t *tx);
 int neo4j_tx_failure(neo4j_transaction_t *tx);

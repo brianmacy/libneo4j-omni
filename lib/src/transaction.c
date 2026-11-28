@@ -316,11 +316,11 @@ neo4j_result_stream_t *tx_run(neo4j_transaction_t *tx,
       if (tx->connection->version < 4 || neo4j_tx_dbname(tx) == NULL)
       {
 	  // short circuit dbname if version isn't high enough
-	  tx->results = (send==0? neo4j_run( tx->connection, statement, params ): neo4j_send(tx->connection, statement, params));
+	  tx->results = (send!=1? neo4j_run( tx->connection, statement, params ): neo4j_send(tx->connection, statement, params));
       }
       else
       {
-	  tx->results = (send == 0? neo4j_run_in_db( tx->connection, statement, params, neo4j_tx_dbname(tx) ) : neo4j_send_to_db(tx->connection, statement, params, neo4j_tx_dbname(tx)));
+	  tx->results = (send != 1? neo4j_run_in_db( tx->connection, statement, params, neo4j_tx_dbname(tx) ) : neo4j_send_to_db(tx->connection, statement, params, neo4j_tx_dbname(tx)));
       }
   }
 
@@ -329,6 +329,12 @@ neo4j_result_stream_t *tx_run(neo4j_transaction_t *tx,
       tx->failed = 1;
       tx->failure = errno;
       return NULL;
+    }
+  // send == 2 (neo4j_run_in_tx_deferred): return without awaiting the reply. The RUN and PULL stay queued and go out
+  // with the next request that syncs the connection; the caller checks each stream in submission order.
+  if (send == 2)
+    {
+      return tx->results;
     }
   if (neo4j_check_failure(tx->results) == NEO4J_STATEMENT_EVALUATION_FAILED)
     {
@@ -451,6 +457,23 @@ neo4j_result_stream_t *neo4j_run_in_tx(neo4j_transaction_t *tx, const char *stat
 		  (void *)tx->connection, (void *)tx);
   
   return tx->run(tx, statement, params, 0);
+}
+
+neo4j_result_stream_t *neo4j_run_in_tx_deferred(neo4j_transaction_t *tx, const char *statement, neo4j_value_t params)
+{
+  REQUIRE(tx != NULL, NULL);
+  REQUIRE(statement != NULL, NULL);
+  REQUIRE(neo4j_type(params) == NEO4J_MAP || neo4j_is_null(params), NULL);
+  if (!neo4j_tx_is_open(tx) || neo4j_tx_defunct(tx))
+  {
+      errno = NEO4J_TRANSACTION_DEFUNCT;
+      neo4j_log_error(tx->logger,
+		      "Attempt to run deferred query in defunct transaction on %p\n",
+		      (void *)tx->connection);
+      tx->results = NULL;
+      return NULL;
+  }
+  return tx->run(tx, statement, params, 2);
 }
 
 neo4j_result_stream_t *neo4j_send_to_tx(neo4j_transaction_t *tx, const char *statement, neo4j_value_t params)

@@ -2054,6 +2054,27 @@ __neo4j_must_check
 neo4j_result_stream_t *neo4j_run_in_tx(neo4j_transaction_t *tx,
                                        const char *statement, neo4j_value_t params);
 
+/**
+ * Run a query within an open explicit transaction WITHOUT awaiting its reply.
+ *
+ * Unlike neo4j_run_in_tx(), the RUN and PULL requests are only queued: they go
+ * out with the next request that syncs the connection (any result fetch, check
+ * or commit), in submission order, at most `max_pipelined_requests` in flight.
+ * Bolt replies arrive in order, so the first stream whose check reports a
+ * failure names the failing statement; streams after it report
+ * `NEO4J_STATEMENT_PREVIOUS_FAILURE`. The caller must check every returned
+ * stream (neo4j_check_failure()) before relying on the transaction, and keep
+ * `statement` and `params` valid until the stream is closed.
+ *
+ * @param [transaction] The transaction (obtained from `neo4j_begin_tx`)
+ * @param [statement] The statement to be evaluated (`NULL` terminated, UTF-8).
+ * @param [params] The parameters, a value of type NEO4J_MAP or #neo4j_null.
+ * @return A `neo4j_result_stream_t`, or `NULL` on error (errno will be set).
+ */
+__neo4j_must_check
+neo4j_result_stream_t *neo4j_run_in_tx_deferred(neo4j_transaction_t *tx,
+                                       const char *statement, neo4j_value_t params);
+
 __neo4j_must_check
 neo4j_result_stream_t *neo4j_send_to_tx(neo4j_transaction_t *tx,
                                        const char *statement, neo4j_value_t params);
