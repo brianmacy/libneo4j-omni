@@ -45,6 +45,18 @@ int neo4j_check_failure(neo4j_result_stream_t *results)
 }
 
 
+int neo4j_check_ready(neo4j_result_stream_t *results)
+{
+    REQUIRE(results != NULL, -1);
+    if (results->check_ready == NULL)
+    {
+        errno = ENOTSUP;
+        return -1;
+    }
+    return results->check_ready(results);
+}
+
+
 const char *neo4j_error_code(neo4j_result_stream_t *results)
 {
     REQUIRE(results != NULL, NULL);
@@ -221,6 +233,7 @@ struct run_result_stream
 
 static run_result_stream_t *run_rs_open(neo4j_connection_t *connection);
 static int run_rs_check_failure(neo4j_result_stream_t *self);
+static int run_rs_check_ready(neo4j_result_stream_t *self);
 static const char *run_rs_error_code(neo4j_result_stream_t *self);
 static const char *run_rs_error_message(neo4j_result_stream_t *self);
 const struct neo4j_failure_details *run_rs_failure_details(
@@ -432,6 +445,7 @@ run_result_stream_t *run_rs_open(neo4j_connection_t *connection)
 
     neo4j_result_stream_t *result_stream = &(results->_result_stream);
     result_stream->check_failure = run_rs_check_failure;
+    result_stream->check_ready = run_rs_check_ready;
     result_stream->error_code = run_rs_error_code;
     result_stream->error_message = run_rs_error_message;
     result_stream->failure_details = run_rs_failure_details;
@@ -469,6 +483,31 @@ int run_rs_check_failure(neo4j_result_stream_t *self)
         // continue
     }
     return results->failure;
+}
+
+
+int run_rs_check_ready(neo4j_result_stream_t *self)
+{
+    run_result_stream_t *results = container_of(self,
+            run_result_stream_t, _result_stream);
+    REQUIRE(results != NULL, -1);
+
+    if (results->failure != 0 || results->streaming == 0)
+    {
+        return 1;
+    }
+    if (neo4j_session_progress(results->connection, &(results->streaming)))
+    {
+        int errsv = errno;
+        // ENOTSUP is a capability answer, not a fault in this stream.
+        if (errsv != ENOTSUP)
+        {
+            set_failure(results, errsv);
+        }
+        errno = errsv;
+        return -1;
+    }
+    return (results->failure != 0 || results->streaming == 0)? 1 : 0;
 }
 
 

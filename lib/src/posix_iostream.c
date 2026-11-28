@@ -21,6 +21,7 @@
 #include <limits.h>
 #include <stddef.h>
 #ifndef _WIN32
+#include <poll.h>
 #include <unistd.h>
 #endif
 
@@ -40,6 +41,7 @@ static ssize_t neo4j_posix_writev(neo4j_iostream_t *self,
         const struct iovec *iov, unsigned int iovcnt);
 static int neo4j_posix_flush(neo4j_iostream_t *self);
 static int neo4j_posix_close(neo4j_iostream_t *self);
+static int neo4j_posix_poll_readable(neo4j_iostream_t *self, int timeout_ms);
 
 
 #ifdef _WIN32
@@ -150,6 +152,7 @@ neo4j_iostream_t *neo4j_posix_iostream(int fd)
     iostream->writev = neo4j_posix_writev;
     iostream->flush = neo4j_posix_flush;
     iostream->close = neo4j_posix_close;
+    iostream->poll_readable = neo4j_posix_poll_readable;
     return iostream;
 }
 
@@ -267,4 +270,38 @@ int neo4j_posix_close(neo4j_iostream_t *self)
 #else
     return close(fd);
 #endif
+}
+
+
+int neo4j_posix_poll_readable(neo4j_iostream_t *self, int timeout_ms)
+{
+    struct neo4j_posix_iostream *ios = container_of(self,
+            struct neo4j_posix_iostream, _iostream);
+    if (ios->fd < 0)
+    {
+        errno = EPIPE;
+        return -1;
+    }
+    // POLLHUP/POLLERR count as readable: the next read reports the EOF or
+    // the error, which is what a caller deciding "will a read block?" needs.
+#ifdef _WIN32
+    WSAPOLLFD pfd = { .fd = (SOCKET)ios->fd, .events = POLLRDNORM };
+    int n = WSAPoll(&pfd, 1, timeout_ms);
+    if (n == SOCKET_ERROR)
+    {
+        return neo4j_win32_wsa_fail();
+    }
+#else
+    struct pollfd pfd = { .fd = ios->fd, .events = POLLIN };
+    int n;
+    do
+    {
+        n = poll(&pfd, 1, timeout_ms);
+    } while (n < 0 && errno == EINTR);
+    if (n < 0)
+    {
+        return -1;
+    }
+#endif
+    return (n > 0 && pfd.revents != 0)? 1 : 0;
 }

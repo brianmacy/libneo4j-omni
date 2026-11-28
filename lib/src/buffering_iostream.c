@@ -46,6 +46,7 @@ static ssize_t buffering_writev(neo4j_iostream_t *stream,
         const struct iovec *iov, unsigned int iovcnt);
 static int buffering_flush(neo4j_iostream_t *stream);
 static int buffering_close(neo4j_iostream_t *stream);
+static int buffering_poll_readable(neo4j_iostream_t *stream, int timeout_ms);
 
 
 neo4j_iostream_t *neo4j_buffering_iostream(neo4j_iostream_t *delegate,
@@ -88,6 +89,7 @@ neo4j_iostream_t *neo4j_buffering_iostream(neo4j_iostream_t *delegate,
     iostream->writev = buffering_writev;
     iostream->flush = buffering_flush;
     iostream->close = buffering_close;
+    iostream->poll_readable = buffering_poll_readable;
     return iostream;
 
     int errsv;
@@ -400,4 +402,21 @@ int buffering_close(neo4j_iostream_t *stream)
     rb_free(ios->rcvbuf);
     free(ios);
     return neo4j_ios_close(delegate);
+}
+
+
+int buffering_poll_readable(neo4j_iostream_t *stream, int timeout_ms)
+{
+    struct buffering_iostream *ios = container_of(stream,
+            struct buffering_iostream, _iostream);
+    if (ios->delegate == NULL)
+    {
+        errno = EPIPE;
+        return -1;
+    }
+    if (ios->rcvbuf != NULL && rb_used(ios->rcvbuf) > 0)
+    {
+        return 1;
+    }
+    return neo4j_ios_poll_readable(ios->delegate, timeout_ms);
 }

@@ -438,6 +438,22 @@ struct neo4j_iostream
      * @return 0 on success, or -1 on error (errno will be set).
      */
     int (*close)(struct neo4j_iostream *self);
+
+    /**
+     * Report whether a read would return data without blocking.
+     *
+     * A layer that buffers input (TLS, read buffering) reports 1 while its
+     * own buffer holds bytes, and otherwise asks its delegate. `NULL` means
+     * the stream cannot answer, and neo4j_check_ready() then fails with
+     * `ENOTSUP`. A stream allocated by a caller built against an older
+     * header must zero this member (allocate the struct with calloc).
+     *
+     * @param [self] This stream.
+     * @param [timeout_ms] Milliseconds to wait; 0 does not wait.
+     * @return 1 if readable (data, EOF or a socket error to report),
+     *         0 if not, or -1 on error (errno will be set).
+     */
+    int (*poll_readable)(struct neo4j_iostream *self, int timeout_ms);
 };
 
 /** @}*/
@@ -2208,6 +2224,29 @@ void neo4j_free_tx(neo4j_transaction_t *tx);
  * @return 0 if no failure has occurred, and an error number otherwise.
  */
 int neo4j_check_failure(neo4j_result_stream_t *results);
+
+/**
+ * Check, without waiting on the network, whether a result stream is complete.
+ *
+ * Sends any queued requests and processes every reply already readable on
+ * the connection (replies to earlier requests reach their own streams), then
+ * reports whether this stream has its full result or has failed. It never
+ * waits for data that has not arrived, with two documented exceptions: a
+ * message whose first bytes have arrived is read to its end, and once a
+ * FAILURE arrives the IGNORED replies that follow it (already sent by the
+ * server) are read before returning.
+ *
+ * A result that is ready can be consumed with neo4j_fetch_next() and
+ * neo4j_check_failure() without blocking.
+ *
+ * @param [results] The result stream.
+ * @return 1 if complete (or failed: see neo4j_check_failure()), 0 if not
+ *         yet, or -1 on error (errno will be set; `ENOTSUP` if the
+ *         connection's iostream cannot poll). An error also fails the
+ *         stream.
+ */
+__neo4j_must_check
+int neo4j_check_ready(neo4j_result_stream_t *results);
 
 /**
  * Get the number of fields in a result stream.

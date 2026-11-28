@@ -196,6 +196,18 @@ struct neo4j_result_stream
      * @return 0 on success, or -1 on failure (errno will be set).
      */
     int (*close)(neo4j_result_stream_t *self);
+
+    /**
+     * Check, without waiting on the network, whether the stream is complete.
+     *
+     * `NULL` (a stream that cannot tell) makes neo4j_check_ready() fail with
+     * `ENOTSUP`.
+     *
+     * @param [self] This result stream.
+     * @return 1 if complete or failed, 0 if not yet, or -1 on error (errno
+     *         will be set).
+     */
+    int (*check_ready)(neo4j_result_stream_t *self);
 };
 
 

@@ -64,8 +64,10 @@ static bool interrupted(neo4j_connection_t *connection);
 static int session_reset(neo4j_connection_t *connection);
 
 static int send_requests(neo4j_connection_t *connection);
+static int session_pump(neo4j_connection_t *connection,
+        const unsigned int *condition, bool nonblocking);
 static int receive_responses(neo4j_connection_t *connection,
-        const unsigned int *condition, bool interruptable);
+        const unsigned int *condition, bool interruptable, bool nonblocking);
 static int drain_queued_requests(neo4j_connection_t *connection);
 
 static struct neo4j_request *new_request(neo4j_connection_t *connection);
@@ -507,7 +509,7 @@ int neo4j_close(neo4j_connection_t *connection)
     int errsv = errno;
 
     // receive responses to inflight requests
-    if (!connection->failed && receive_responses(connection, NULL, false))
+    if (!connection->failed && receive_responses(connection, NULL, false, false))
     {
         err = -1;
         errsv = errno;
@@ -726,7 +728,7 @@ int session_reset(neo4j_connection_t *connection)
     connection->jobs = NULL;
 
     // process any already inflight requests
-    if (receive_responses(connection, NULL, false) < 0)
+    if (receive_responses(connection, NULL, false, false) < 0)
     {
         err = -1;
         errsv = errno;
@@ -867,7 +869,39 @@ int neo4j_session_sync(neo4j_connection_t *connection,
 {
     REQUIRE(connection != NULL, -1);
     ENSURE_NOT_NULL(unsigned int, condition, 1);
+    return session_pump(connection, condition, false);
+}
 
+
+int neo4j_session_progress(neo4j_connection_t *connection,
+        const unsigned int *condition)
+{
+    REQUIRE(connection != NULL, -1);
+    REQUIRE(condition != NULL, -1);
+    if (!connection->failed && (connection->iostream == NULL ||
+            connection->iostream->poll_readable == NULL))
+    {
+        errno = ENOTSUP;
+        return -1;
+    }
+    return session_pump(connection, condition, true);
+}
+
+
+/**
+ * Send queued requests and process replies until the condition is met.
+ *
+ * @internal
+ *
+ * @param [connection] The connection.
+ * @param [condition] Processing stops when the referenced value is zero.
+ * @param [nonblocking] If `true`, also stop when no reply is readable.
+ * @return 0 on success, -1 if a error occurs (errno will be set and all
+ *         requests will be drained).
+ */
+int session_pump(neo4j_connection_t *connection,
+        const unsigned int *condition, bool nonblocking)
+{
     if (connection->failed)
     {
         errno = NEO4J_SESSION_FAILED;
@@ -884,12 +918,13 @@ int neo4j_session_sync(neo4j_connection_t *connection,
     while (*condition > 0 && connection->request_queue_depth > 0 &&
             !interrupted(connection))
     {
-        int result = receive_responses(connection, condition, true);
+        int result = receive_responses(connection, condition, true,
+                nonblocking);
         if (result < 0)
         {
             goto cleanup;
         }
-        if (result == 1)
+        if (result == 1 || result == 3)
         {
             break;
         }
@@ -997,12 +1032,16 @@ int send_requests(neo4j_connection_t *connection)
  *         requests (or a failure occurs).
  * @param [interruptable] If `true`, setting of `reset_requested` will interrupt
  *         receiving of results.
+ * @param [nonblocking] If `true`, stop (returning 3) before a receive when
+ *         nothing is readable. Once a FAILURE is received, the IGNORED replies
+ *         that follow it are read regardless: the server has already sent them.
  * @return 0 on success, -1 if a error occurs (errno will be set), 1 if
- *         interrupted, and >1 if a valid FAILURE message is received (in which
- *         case, all inflight requests will have been drained).
+ *         interrupted, 2 if a valid FAILURE message is received (in which
+ *         case, all inflight requests will have been drained), and 3 if
+ *         `nonblocking` and no reply is readable.
  */
 int receive_responses(neo4j_connection_t *connection, const unsigned int *condition,
-        bool interruptable)
+        bool interruptable, bool nonblocking)
 {
     assert(connection != NULL);
     ENSURE_NOT_NULL(unsigned int, condition, 1);
@@ -1011,6 +1050,21 @@ int receive_responses(neo4j_connection_t *connection, const unsigned int *condit
     while ((failure || *condition > 0) && connection->inflight_requests > 0 &&
             (!interruptable || !interrupted(connection)))
     {
+        if (nonblocking && !failure)
+        {
+            int readable = neo4j_ios_poll_readable(connection->iostream, 0);
+            if (readable < 0)
+            {
+                neo4j_log_trace_errno(connection->logger,
+                        "neo4j_ios_poll_readable failed");
+                return -1;
+            }
+            if (readable == 0)
+            {
+                return 3;
+            }
+        }
+
         neo4j_message_type_t type;
         const neo4j_value_t *argv;
         uint16_t argc;

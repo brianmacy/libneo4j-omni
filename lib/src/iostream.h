@@ -18,6 +18,7 @@
 #define NEO4J_IOSTREAM_H
 
 #include "neo4j-client.h"
+#include <errno.h>
 
 typedef struct neo4j_iostream neo4j_iostream_t;
 
@@ -241,6 +242,27 @@ static inline int neo4j_ios_flush(neo4j_iostream_t *ios)
 static inline int neo4j_ios_close(neo4j_iostream_t *ios)
 {
     return ios->close(ios);
+}
+
+/**
+ * Report whether a read would return data without blocking.
+ *
+ * @internal
+ *
+ * @param [ios] The iostream to poll.
+ * @param [timeout_ms] Milliseconds to wait; 0 does not wait.
+ * @return 1 if readable, 0 if not, or -1 on error (errno will be set;
+ *         `ENOTSUP` if the iostream cannot poll).
+ */
+static inline int neo4j_ios_poll_readable(neo4j_iostream_t *ios,
+        int timeout_ms)
+{
+    if (ios->poll_readable == NULL)
+    {
+        errno = ENOTSUP;
+        return -1;
+    }
+    return ios->poll_readable(ios, timeout_ms);
 }
 
 #endif/*NEO4J_IOSTREAM_H*/

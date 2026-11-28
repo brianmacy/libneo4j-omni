@@ -45,6 +45,7 @@ static ssize_t openssl_writev(neo4j_iostream_t *self,
         const struct iovec *iov, unsigned int iovcnt);
 static int openssl_flush(neo4j_iostream_t *self);
 static int openssl_close(neo4j_iostream_t *self);
+static int openssl_poll_readable(neo4j_iostream_t *self, int timeout_ms);
 
 static int iostream_bio_write(BIO *bio, const char *buf, int nbyte);
 static int iostream_bio_read(BIO *bio, char *buf, int nbyte);
@@ -146,6 +147,7 @@ neo4j_iostream_t *neo4j_openssl_iostream(neo4j_iostream_t *delegate,
     iostream->writev = openssl_writev;
     iostream->flush = openssl_flush;
     iostream->close = openssl_close;
+    iostream->poll_readable = openssl_poll_readable;
     return iostream;
 
     int errsv;
@@ -341,4 +343,25 @@ int iostream_bio_destroy(BIO *bio)
     BIO_set_data(bio, NULL);
     BIO_set_init(bio, 0);
     return 1;
+}
+
+
+int openssl_poll_readable(neo4j_iostream_t *self, int timeout_ms)
+{
+    struct openssl_iostream *ios = container_of(self,
+            struct openssl_iostream, _iostream);
+    if (ios->bio == NULL)
+    {
+        errno = EPIPE;
+        return -1;
+    }
+    // Decrypted bytes already held by the SSL layer. Ciphertext that the
+    // socket reports readable may be a TLS control record (e.g. a TLS 1.3
+    // session ticket) with no application data: a read then waits for the
+    // next record. neo4j_check_ready() documents that bound.
+    if (BIO_pending(ios->bio) > 0)
+    {
+        return 1;
+    }
+    return neo4j_ios_poll_readable(ios->delegate, timeout_ms);
 }

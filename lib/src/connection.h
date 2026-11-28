@@ -178,6 +178,26 @@ int neo4j_session_sync(neo4j_connection_t *connection,
         const unsigned int *condition);
 
 /**
+ * Process the replies already readable, without waiting on the network.
+ *
+ * As neo4j_session_sync(), except that processing also stops when no reply
+ * is readable. A reply whose first bytes have arrived is read to its end, and
+ * the IGNORED replies after a FAILURE are read before returning.
+ *
+ * @internal
+ *
+ * @param [connection] The connection to progress.
+ * @param [condition] The condition to be met, which is indicated by the
+ *         value referenced by the pointer being zero.
+ * @return 0 on success (test the condition to learn whether it was met),
+ *         -1 on failure (errno will be set; `ENOTSUP` if the connection's
+ *         iostream cannot poll).
+ */
+__neo4j_must_check
+int neo4j_session_progress(neo4j_connection_t *connection,
+        const unsigned int *condition);
+
+/**
  * Send a RUN message in a session.
  *
  * @internal
