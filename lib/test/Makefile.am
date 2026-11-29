@@ -5,7 +5,6 @@ check_libneo4j_client_SOURCES = \
 	check_libneo4j-client.c \
 	check_libneo4j-client_suite.c \
 	canned_result_stream.c \
-	check_memory.c \
 	canned_result_stream.h \
 	memiostream.c \
 	memiostream.h \
@@ -23,6 +22,7 @@ check_libneo4j_client_CHECKS = \
 	check_dotdir.c \
 	check_error_handling.c \
 	check_logging.c \
+	check_memory.c \
 	check_fit_column_widths.c \
 	check_render_plan.c \
 	check_render_results.c \
