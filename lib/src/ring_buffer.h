@@ -211,6 +211,18 @@ size_t rb_advance(ring_buffer_t *rb, size_t nbytes);
 size_t rb_discard(ring_buffer_t *rb, size_t nbytes);
 
 /**
+ * Copy data from a ring buffer without removing it.
+ *
+ * @param [rb] The ring buffer.
+ * @param [offset] Number of bytes at the head of the buffer to skip.
+ * @param [dst] Destination.
+ * @param [nbytes] Bytes wanted.
+ * @return The number of bytes copied, which is less than `nbytes` if fewer
+ *         than `offset + nbytes` bytes are in the buffer.
+ */
+size_t rb_peek(ring_buffer_t *rb, size_t offset, void *dst, size_t nbytes);
+
+/**
  * Clear a ring buffer.
  *
  * @param [rb] The ring buffer.

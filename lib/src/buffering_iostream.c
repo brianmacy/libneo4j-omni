@@ -47,6 +47,7 @@ static ssize_t buffering_writev(neo4j_iostream_t *stream,
 static int buffering_flush(neo4j_iostream_t *stream);
 static int buffering_close(neo4j_iostream_t *stream);
 static int buffering_poll_readable(neo4j_iostream_t *stream, int timeout_ms);
+static ssize_t buffering_peek(neo4j_iostream_t *stream, size_t offset, void *buf, size_t nbyte, bool *final);
 
 
 neo4j_iostream_t *neo4j_buffering_iostream(neo4j_iostream_t *delegate,
@@ -90,6 +91,7 @@ neo4j_iostream_t *neo4j_buffering_iostream(neo4j_iostream_t *delegate,
     iostream->flush = buffering_flush;
     iostream->close = buffering_close;
     iostream->poll_readable = buffering_poll_readable;
+    iostream->peek = buffering_peek;
     return iostream;
 
     int errsv;
@@ -419,4 +421,56 @@ int buffering_poll_readable(neo4j_iostream_t *stream, int timeout_ms)
         return 1;
     }
     return neo4j_ios_poll_readable(ios->delegate, timeout_ms);
+}
+
+
+ssize_t buffering_peek(neo4j_iostream_t *stream, size_t offset, void *buf, size_t nbyte, bool *final)
+{
+    struct buffering_iostream *ios = container_of(stream,
+            struct buffering_iostream, _iostream);
+    if (ios->delegate == NULL)
+    {
+        errno = EPIPE;
+        return -1;
+    }
+    if (ios->rcvbuf == NULL)
+    {
+        errno = ENOTSUP;
+        return -1;
+    }
+    *final = false;
+    if (offset == 0)
+    {
+        // Buffer what the delegate has ready. One read per readable poll cannot block.
+        while (!rb_is_full(ios->rcvbuf))
+        {
+            int readable = neo4j_ios_poll_readable(ios->delegate, 0);
+            if (readable < 0)
+            {
+                return -1;
+            }
+            if (readable == 0)
+            {
+                break;
+            }
+            struct iovec iov[2];
+            unsigned int iovcnt = rb_space_iovec(ios->rcvbuf, iov, rb_space(ios->rcvbuf));
+            ssize_t n = neo4j_ios_readv(ios->delegate, iov, iovcnt);
+            if (n < 0)
+            {
+                return -1;
+            }
+            if (n == 0)
+            {
+                *final = true; // EOF: the next read reports it
+                break;
+            }
+            rb_advance(ios->rcvbuf, (size_t)n);
+        }
+    }
+    if (rb_is_full(ios->rcvbuf))
+    {
+        *final = true;
+    }
+    return (ssize_t)rb_peek(ios->rcvbuf, offset, buf, nbyte);
 }

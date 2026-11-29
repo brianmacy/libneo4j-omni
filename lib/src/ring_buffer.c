@@ -337,3 +337,40 @@ ssize_t rb_write(ring_buffer_t *rb, int fd, size_t nbytes)
     return n;
 }
 #endif
+
+
+size_t rb_peek(ring_buffer_t *rb, size_t offset, void *dst, size_t nbytes)
+{
+    if (offset >= rb->used)
+    {
+        return 0;
+    }
+    if (nbytes > rb->used - offset)
+    {
+        nbytes = rb->used - offset;
+    }
+    struct iovec siov[2];
+    unsigned int siovcnt = rb_data_iovec(rb, siov, offset + nbytes);
+    uint8_t *out = dst;
+    size_t copied = 0;
+    for (unsigned int i = 0; i < siovcnt && copied < nbytes; ++i)
+    {
+        size_t len = siov[i].iov_len;
+        const uint8_t *src = siov[i].iov_base;
+        if (offset >= len)
+        {
+            offset -= len;
+            continue;
+        }
+        src += offset;
+        len -= offset;
+        offset = 0;
+        if (len > nbytes - copied)
+        {
+            len = nbytes - copied;
+        }
+        memcpy(out + copied, src, len);
+        copied += len;
+    }
+    return copied;
+}

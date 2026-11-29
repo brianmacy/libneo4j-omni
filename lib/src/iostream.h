@@ -265,4 +265,21 @@ static inline int neo4j_ios_poll_readable(neo4j_iostream_t *ios,
     return ios->poll_readable(ios, timeout_ms);
 }
 
+/**
+ * Copy buffered input without consuming it (see `struct neo4j_iostream`).
+ *
+ * @return The number of bytes copied, or -1 on error (errno will be set;
+ *         `ENOTSUP` if the stream cannot peek).
+ */
+static inline ssize_t neo4j_ios_peek(neo4j_iostream_t *ios, size_t offset,
+        void *buf, size_t nbyte, bool *final)
+{
+    if (ios->peek == NULL)
+    {
+        errno = ENOTSUP;
+        return -1;
+    }
+    return ios->peek(ios, offset, buf, nbyte, final);
+}
+
 #endif/*NEO4J_IOSTREAM_H*/

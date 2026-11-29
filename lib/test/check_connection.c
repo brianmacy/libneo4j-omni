@@ -743,6 +743,56 @@ START_TEST (test_send_requests_flushes_once_per_burst)
 END_TEST
 
 
+// Non-blocking readiness on a buffered connection: a NOOP keep-alive or a partly received reply is not a
+// reply, so the pump must not block in the receive.
+START_TEST (test_progress_not_ready_on_noop_or_partial_reply)
+{
+    stub_factory.tcp_connect = stub_buffered_connect;
+    uint32_t version = htonl(4);
+    rb_append(in_rb, &version, sizeof(version));
+    queue_message(server_ios, NEO4J_SUCCESS_MESSAGE, &empty_map, 1); // INIT
+    neo4j_connection_t *connection = neo4j_connect(
+            "neo4j://localhost:7687", config, 0);
+    ck_assert_ptr_ne(connection, NULL);
+
+    struct received_response resp = { 1, NULL };
+    ck_assert_int_eq(neo4j_session_run(connection, &mpool, "RETURN 1", neo4j_null, neo4j_null,
+            response_recv_callback, &resp), 0);
+    ck_assert_int_eq(neo4j_session_progress(connection, &(resp.condition)), 0);
+
+    // NOOP keep-alive
+    uint8_t noop[2] = { 0, 0 };
+    rb_append(in_rb, noop, sizeof(noop));
+    ck_assert_int_eq(neo4j_session_progress(connection, &(resp.condition)), 0);
+    ck_assert_int_eq(resp.condition, 1);
+    ck_assert(!connection->failed);
+
+    // the reply, in two parts
+    ring_buffer_t *msg_rb = rb_alloc(256);
+    ring_buffer_t *unused_rb = rb_alloc(16);
+    neo4j_iostream_t *msg_ios = neo4j_memiostream(unused_rb, msg_rb);
+    queue_message(msg_ios, NEO4J_SUCCESS_MESSAGE, &empty_map, 1);
+    uint8_t msg[256];
+    size_t msglen = rb_extract(msg_rb, msg, sizeof(msg));
+    ck_assert_int_gt(msglen, 3);
+    rb_append(in_rb, msg, 3);
+    ck_assert_int_eq(neo4j_session_progress(connection, &(resp.condition)), 0);
+    ck_assert_int_eq(resp.condition, 1);
+    ck_assert(!connection->failed);
+
+    rb_append(in_rb, msg + 3, msglen - 3);
+    ck_assert_int_eq(neo4j_session_progress(connection, &(resp.condition)), 0);
+    ck_assert_int_eq(resp.condition, 0);
+    ck_assert(resp.type == NEO4J_SUCCESS_MESSAGE);
+
+    neo4j_ios_close(msg_ios);
+    rb_free(msg_rb);
+    rb_free(unused_rb);
+    neo4j_close(connection);
+}
+END_TEST
+
+
 START_TEST (test_sends_reset_on_reset)
 {
     uint32_t version = htonl(4);
@@ -1053,6 +1103,7 @@ TCase* connection_tcase(void)
     tcase_add_test(tc, test_queued_requests_keep_own_args);
     tcase_add_test(tc, test_progress_sends_requests_queued_after_first_poll);
     tcase_add_test(tc, test_send_requests_flushes_once_per_burst);
+    tcase_add_test(tc, test_progress_not_ready_on_noop_or_partial_reply);
     tcase_add_test(tc, test_sends_reset_on_reset);
     tcase_add_test(tc, test_drains_outstanding_requests_on_reset);
     tcase_add_test(tc, test_awaits_inflight_requests_on_reset);

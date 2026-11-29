@@ -454,6 +454,28 @@ struct neo4j_iostream
      *         0 if not, or -1 on error (errno will be set).
      */
     int (*poll_readable)(struct neo4j_iostream *self, int timeout_ms);
+
+    /**
+     * Copy buffered input without consuming it.
+     *
+     * Implemented only by a read-buffering layer. When `offset` is 0 the
+     * layer first reads whatever its delegate has ready, without blocking.
+     * `NULL` means the stream cannot peek, and readiness falls back to
+     * poll_readable(). A stream allocated by a caller built against an
+     * older header must zero this member (allocate the struct with calloc).
+     *
+     * @param [self] This stream.
+     * @param [offset] Number of buffered bytes to skip.
+     * @param [buf] Destination.
+     * @param [nbyte] Bytes wanted.
+     * @param [final] Set to `true` when no more input can be buffered now
+     *         (the buffer is full, or the delegate reported EOF), so a
+     *         short copy will not grow by waiting.
+     * @return The number of bytes copied (less than `nbyte` if fewer are
+     *         buffered), or -1 on error (errno will be set).
+     */
+    ssize_t (*peek)(struct neo4j_iostream *self, size_t offset, void *buf,
+            size_t nbyte, bool *final);
 };
 
 /** @}*/

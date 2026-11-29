@@ -293,6 +293,23 @@ START_TEST (test_discard)
 END_TEST
 
 
+START_TEST (test_peek)
+{
+    rb_append(rb, sample16, 16);
+    rb_discard(rb, 10);
+    rb_append(rb, "ghijkl", 6); // wraps: "ABCDEF" then "ghijkl"
+
+    char outbuf[16];
+    ck_assert_int_eq(rb_peek(rb, 4, outbuf, 6), 6);
+    ck_assert(memcmp(outbuf, "EFghij", 6) == 0);
+    ck_assert_int_eq(rb_peek(rb, 10, outbuf, 6), 2);
+    ck_assert(memcmp(outbuf, "kl", 2) == 0);
+    ck_assert_int_eq(rb_peek(rb, 12, outbuf, 1), 0);
+    ck_assert_int_eq(rb_used(rb), 12); // nothing consumed
+}
+END_TEST
+
+
 START_TEST (test_clear)
 {
     rb_append(rb, sample16, 16);
@@ -320,6 +337,7 @@ TCase* ring_buffer_tcase(void)
     tcase_add_test(tc, test_to_fd_from_rb);
     tcase_add_test(tc, test_advance);
     tcase_add_test(tc, test_discard);
+    tcase_add_test(tc, test_peek);
     tcase_add_test(tc, test_clear);
     return tc;
 }

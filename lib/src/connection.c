@@ -70,6 +70,7 @@ static int session_pump(neo4j_connection_t *connection,
 static int receive_responses(neo4j_connection_t *connection,
         const unsigned int *condition, bool interruptable, bool nonblocking);
 static int drain_queued_requests(neo4j_connection_t *connection);
+static int reply_ready(neo4j_connection_t *connection);
 
 static struct neo4j_request *new_request(neo4j_connection_t *connection);
 static void pop_request(neo4j_connection_t* connection);
@@ -1080,6 +1081,60 @@ cleanup:
 
 
 /**
+ * Whether a reply can be received without blocking.
+ *
+ * @internal
+ *
+ * On a stream that can peek (read buffering), walks the chunk headers of the
+ * buffered input: a NOOP (a zero-length chunk between messages, a Bolt 4.1+
+ * keep-alive) is consumed, and a reply is ready once its end marker is
+ * buffered, or when nothing more can be buffered (buffer full: a reply larger
+ * than the buffer; or EOF, which the receive then reports). Otherwise falls
+ * back to poll_readable (any byte readable).
+ *
+ * @return 1 if ready, 0 if not, -1 on error (errno will be set).
+ */
+int reply_ready(neo4j_connection_t *connection)
+{
+    neo4j_iostream_t *ios = connection->iostream;
+    if (ios->peek == NULL)
+    {
+        return neo4j_ios_poll_readable(ios, 0);
+    }
+    size_t offset = 0;
+    for (;;)
+    {
+        uint8_t header[2];
+        bool final = false;
+        ssize_t n = neo4j_ios_peek(ios, offset, header, sizeof(header), &final);
+        if (n < 0)
+        {
+            return -1;
+        }
+        if (n < (ssize_t)sizeof(header))
+        {
+            return final? 1 : 0;
+        }
+        uint16_t length = (uint16_t)((header[0] << 8) | header[1]);
+        if (length > 0)
+        {
+            offset += sizeof(header) + length;
+            continue;
+        }
+        if (offset > 0)
+        {
+            return 1; // end marker: the whole reply is buffered
+        }
+        // NOOP before a reply: consume it (it is buffered, so the read cannot block)
+        if (neo4j_ios_read_all(ios, header, sizeof(header), NULL))
+        {
+            return -1;
+        }
+    }
+}
+
+
+/**
  * Send queued requests.
  *
  * @internal
@@ -1163,7 +1218,7 @@ int receive_responses(neo4j_connection_t *connection, const unsigned int *condit
     {
         if (nonblocking && !failure)
         {
-            int readable = neo4j_ios_poll_readable(connection->iostream, 0);
+            int readable = reply_ready(connection);
             if (readable < 0)
             {
                 neo4j_log_trace_errno(connection->logger,
