@@ -91,18 +91,33 @@ struct uri *parse_uri(const char *str, const char **endptr)
         return NULL;
     }
 
+    // The authority ends at the first '/', '?' or '#' (RFC 3986), so those must be percent-encoded in a
+    // userinfo. A raw '@' is tolerated in the userinfo: it extends to the LAST '@' of the authority.
     const char *userinfo_start = hier_part + 2;
-    size_t userinfo_len = strspn(userinfo_start, userinfo_chars);
-
-    const char *hostname_start;
-    if (*(userinfo_start + userinfo_len) != '@')
+    size_t authority_len = strcspn(userinfo_start, "/?#");
+    const char *at = NULL;
+    for (const char *p = userinfo_start; p < userinfo_start + authority_len; ++p)
     {
-        userinfo_len = 0;
-        hostname_start = userinfo_start;
+        if (*p == '@')
+        {
+            at = p;
+        }
     }
-    else
+    size_t userinfo_len = 0;
+    const char *hostname_start = userinfo_start;
+    if (at != NULL)
     {
-        hostname_start = userinfo_start + userinfo_len + 1;
+        userinfo_len = at - userinfo_start;
+        for (const char *p = userinfo_start; p < at; ++p)
+        {
+            if (*p != '@' && strchr(userinfo_chars, *p) == NULL)
+            {
+                maybe_set(endptr, p);
+                errno = EINVAL;
+                return NULL;
+            }
+        }
+        hostname_start = at + 1;
     }
 
     size_t hostname_len;

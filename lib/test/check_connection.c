@@ -60,6 +60,7 @@ static const char *password = "pass";
 static neo4j_config_t *config;
 static int (*client_ios_close)(struct neo4j_iostream *self);
 static neo4j_mpool_t mpool;
+static uint_fast32_t stub_last_flags;
 
 
 static void setup(void)
@@ -122,6 +123,7 @@ neo4j_iostream_t *stub_connect(struct neo4j_connection_factory *factory,
         errno = NEO4J_INVALID_CREDENTIALS;
         return NULL;
     }
+    stub_last_flags = flags;
     return client_ios;
 }
 
@@ -828,6 +830,39 @@ START_TEST (test_progress_defers_reset_reply_after_failure)
 END_TEST
 
 
+// +s / +ssc URI schemes request TLS (overriding NEO4J_INSECURE); URI credentials are percent-decoded.
+START_TEST (test_uri_tls_schemes_and_percent_decoded_credentials)
+{
+    const struct { const char *uri; bool tls; bool trust_any; } cases[] = {
+        { "bolt+s://user:pass@localhost:7687", true, false },
+        { "neo4j+ssc://user:pass@localhost:7687", true, true },
+        { "bolt://us%65r:p%61ss@localhost:7687", false, false },
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)
+    {
+        rb_clear(in_rb);
+        rb_clear(out_rb);
+        uint32_t version = htonl(4);
+        rb_append(in_rb, &version, sizeof(version));
+        queue_message(server_ios, NEO4J_SUCCESS_MESSAGE, &empty_map, 1); // INIT
+        stub_last_flags = 0;
+        neo4j_connection_t *connection = neo4j_connect(cases[i].uri, config, NEO4J_INSECURE);
+        ck_assert_msg(connection != NULL, "%s: errno %d", cases[i].uri, errno);
+        ck_assert_int_eq(!(stub_last_flags & NEO4J_INSECURE), cases[i].tls);
+        ck_assert_int_eq(!!(stub_last_flags & NEO4J_INTERNAL_TLS_TRUST_ANY), cases[i].trust_any);
+        neo4j_close(connection);
+    }
+
+    ck_assert_ptr_eq(neo4j_connect("bolt+x://localhost:7687", config, 0), NULL);
+    ck_assert_int_eq(errno, NEO4J_UNKNOWN_URI_SCHEME);
+    ck_assert_ptr_eq(neo4j_connect("bolt://user:pa%00ss@localhost:7687", config, 0), NULL);
+    ck_assert_int_eq(errno, NEO4J_INVALID_URI);
+    ck_assert_ptr_eq(neo4j_connect("bolt://user:pass%4@localhost:7687", config, 0), NULL);
+    ck_assert_int_eq(errno, NEO4J_INVALID_URI);
+}
+END_TEST
+
+
 START_TEST (test_sends_reset_on_reset)
 {
     uint32_t version = htonl(4);
@@ -1140,6 +1175,7 @@ TCase* connection_tcase(void)
     tcase_add_test(tc, test_send_requests_flushes_once_per_burst);
     tcase_add_test(tc, test_progress_not_ready_on_noop_or_partial_reply);
     tcase_add_test(tc, test_progress_defers_reset_reply_after_failure);
+    tcase_add_test(tc, test_uri_tls_schemes_and_percent_decoded_credentials);
     tcase_add_test(tc, test_sends_reset_on_reset);
     tcase_add_test(tc, test_drains_outstanding_requests_on_reset);
     tcase_add_test(tc, test_awaits_inflight_requests_on_reset);

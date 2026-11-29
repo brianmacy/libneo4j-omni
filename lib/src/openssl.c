@@ -299,7 +299,7 @@ int load_private_key(SSL_CTX *ctx, const neo4j_config_t *config,
 int pem_pw_callback(char *buf, int size, int rwflag, void *userdata)
 {
     const neo4j_config_t *config = (const neo4j_config_t *)userdata;
-    if (config->tls_pem_pw_callback != NULL)
+    if (config->tls_pem_pw_callback == NULL)
     {
         return 0;
     }
@@ -316,6 +316,13 @@ int load_certificate_authorities(SSL_CTX *ctx, const neo4j_config_t *config,
 
     if (ca_file == NULL && ca_dir == NULL)
     {
+        // No CA configured: trust the system's default CA store, so a server with a publicly or system-trusted
+        // certificate verifies instead of falling through to TOFU. A failure here only means no default store.
+        if (SSL_CTX_set_default_verify_paths(ctx) != 1)
+        {
+            neo4j_log_debug(logger, "no default TLS CA store available");
+            ERR_clear_error();
+        }
         return 0;
     }
 
@@ -342,6 +349,13 @@ int verify(SSL *ssl, const char *hostname, int port,
     }
 
     int result = -1;
+
+    if (flags & NEO4J_INTERNAL_TLS_TRUST_ANY)
+    {
+        neo4j_log_debug(logger, "TLS certificate not verified (+ssc scheme)");
+        result = 0;
+        goto cleanup;
+    }
 
     char fingerprint[SHA512_DIGEST_LENGTH * 2 + 1];
     if (cert_fingerprint(cert, fingerprint, sizeof(fingerprint), logger))

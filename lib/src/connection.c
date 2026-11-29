@@ -152,12 +152,38 @@ neo4j_connection_t *neo4j_connect(const char *uri_string,
         goto failure;
     }
 
-    if (uri->scheme == NULL ||
-            (strcmp(uri->scheme, "neo4j") != 0 &&
-             strcmp(uri->scheme, "bolt") != 0))
+    // neo4j/bolt: TLS per the flags (on unless NEO4J_INSECURE); +s: TLS with verification; +ssc: TLS,
+    // any certificate accepted.
+    if (uri->scheme == NULL)
     {
         errno = NEO4J_UNKNOWN_URI_SCHEME;
         goto failure;
+    }
+    const char *suffix = NULL;
+    if (strncmp(uri->scheme, "neo4j", 5) == 0)
+    {
+        suffix = uri->scheme + 5;
+    }
+    else if (strncmp(uri->scheme, "bolt", 4) == 0)
+    {
+        suffix = uri->scheme + 4;
+    }
+    if (suffix == NULL || (*suffix != '\0' && strcmp(suffix, "+s") != 0 && strcmp(suffix, "+ssc") != 0))
+    {
+        errno = NEO4J_UNKNOWN_URI_SCHEME;
+        goto failure;
+    }
+    if (*suffix != '\0')
+    {
+#ifndef HAVE_TLS
+        errno = NEO4J_TLS_NOT_SUPPORTED;
+        goto failure;
+#endif
+        flags &= ~(uint_fast32_t)NEO4J_INSECURE;
+        if (strcmp(suffix, "+ssc") == 0)
+        {
+            flags |= NEO4J_INTERNAL_TLS_TRUST_ANY;
+        }
     }
 
     if (uri->userinfo != NULL)
@@ -208,32 +234,83 @@ failure:
 }
 
 
+// Percent-decode `len` bytes of a URI component into a new string. Refuses a malformed escape and %00 (a NUL
+// would silently truncate the credential), with NEO4J_INVALID_URI.
+static char *percent_decode_dup(const char *s, size_t len)
+{
+    char *out = malloc(len + 1);
+    if (out == NULL)
+    {
+        return NULL;
+    }
+    size_t o = 0;
+    for (size_t i = 0; i < len; ++i)
+    {
+        if (s[i] != '%')
+        {
+            out[o++] = s[i];
+            continue;
+        }
+        if (i + 2 >= len) // needs two hex digits after the '%'
+        {
+            goto invalid;
+        }
+        int v = 0;
+        for (size_t k = 1; k <= 2; ++k)
+        {
+            char c = s[i + k];
+            v <<= 4;
+            if (c >= '0' && c <= '9') v |= c - '0';
+            else if (c >= 'a' && c <= 'f') v |= c - 'a' + 10;
+            else if (c >= 'A' && c <= 'F') v |= c - 'A' + 10;
+            else goto invalid;
+        }
+        if (v == 0)
+        {
+            goto invalid;
+        }
+        out[o++] = (char)v;
+        i += 2;
+    }
+    out[o] = '\0';
+    return out;
+
+invalid:
+    memset_s(out, len + 1, 0, len + 1);
+    free(out);
+    errno = NEO4J_INVALID_URI;
+    return NULL;
+}
+
+
 int add_userinfo_to_config(const char *userinfo, neo4j_config_t *config,
         uint_fast32_t flags)
 {
     size_t username_len = strcspn(userinfo, ":");
-    if (*(userinfo + username_len) == '\0')
+    char *username = percent_decode_dup(userinfo, username_len);
+    if (username == NULL)
     {
-        if (neo4j_config_set_username(config, userinfo))
-        {
-            return -1;
-        }
+        return -1;
     }
-    else
+    int err = neo4j_config_set_username(config, username);
+    free(username);
+    if (err)
     {
-        char *username = strndup(userinfo, username_len);
-        if (username == NULL)
+        return -1;
+    }
+    if (userinfo[username_len] == ':' && !(flags & NEO4J_NO_URI_PASSWORD))
+    {
+        const char *pw = userinfo + username_len + 1;
+        size_t pwlen = strlen(pw);
+        char *password = percent_decode_dup(pw, pwlen);
+        if (password == NULL)
         {
             return -1;
         }
-        if (neo4j_config_set_username(config, username))
-        {
-            free(username);
-            return -1;
-        }
-        free(username);
-        if (!(flags & NEO4J_NO_URI_PASSWORD) &&
-                neo4j_config_set_password(config, userinfo + username_len + 1))
+        err = neo4j_config_set_password(config, password);
+        memset_s(password, pwlen + 1, 0, pwlen + 1);
+        free(password);
+        if (err)
         {
             return -1;
         }

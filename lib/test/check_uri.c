@@ -52,6 +52,32 @@ START_TEST (test_parse_full_uri_with_userinfo)
 END_TEST
 
 
+START_TEST (test_parse_userinfo_to_last_at_of_authority)
+{
+    struct uri *uri = parse_uri("bolt://neo4j:p@ss@host:7690", NULL);
+    ck_assert(uri != NULL);
+    ck_assert_str_eq(uri->userinfo, "neo4j:p@ss");
+    ck_assert_str_eq(uri->hostname, "host");
+    ck_assert_int_eq(uri->port, 7690);
+    free_uri(uri);
+
+    // '@' after the authority (in the path) is not userinfo (RFC 3986)
+    uri = parse_uri("bolt://neo4j:7687/x@db", NULL);
+    ck_assert(uri != NULL);
+    ck_assert_ptr_eq(uri->userinfo, NULL);
+    ck_assert_str_eq(uri->hostname, "neo4j");
+    ck_assert_int_eq(uri->port, 7687);
+    free_uri(uri);
+
+    // a reserved character in a password is percent-encoded (decoded by the connection)
+    uri = parse_uri("bolt://u:p%3Fw@host", NULL);
+    ck_assert(uri != NULL);
+    ck_assert_str_eq(uri->userinfo, "u:p%3Fw");
+    free_uri(uri);
+}
+END_TEST
+
+
 START_TEST (test_parse_file_uri)
 {
     struct uri *uri = parse_uri("file:///usr/lib/docs/", NULL);
@@ -323,5 +349,6 @@ TCase* uri_tcase(void)
     tcase_add_test(tc, test_parse_uri_with_invalid_ipv6_host);
     tcase_add_test(tc, test_parse_uri_with_invalid_port);
     tcase_add_test(tc, test_parse_uri_with_invalid_path);
+    tcase_add_test(tc, test_parse_userinfo_to_last_at_of_authority);
     return tc;
 }

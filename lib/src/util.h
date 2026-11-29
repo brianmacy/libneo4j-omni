@@ -42,6 +42,10 @@
  *
  * @internal
  */
+// Internal connect flag (not in the public header): a `+ssc` URI scheme, i.e. encrypt but accept any server
+// certificate. Kept clear of the public NEO4J_* connect flag bits.
+#define NEO4J_INTERNAL_TLS_TRUST_ANY ((uint_fast32_t)1 << 30)
+
 #define container_of(ptr, type, member) \
         (type *)(void *)( (uint8_t *)(uintptr_t)(ptr) - offsetof(type,member) )
 
