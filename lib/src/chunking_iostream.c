@@ -83,6 +83,7 @@ neo4j_iostream_t *neo4j_chunking_iostream_init(
     ios->snd_buffer_size = bsize;
     ios->snd_buffer_used = 0;
     ios->snd_max_chunk = max_chunk;
+    ios->flush_on_close = true;
     ios->delegate = delegate;
 
     neo4j_iostream_t *iostream = &(ios->_iostream);
@@ -507,7 +508,7 @@ int chunking_close(neo4j_iostream_t *self)
     iovcnt++;
 
     int result = neo4j_ios_writev_all(ios->delegate, iov, iovcnt, NULL);
-    if (neo4j_ios_flush(ios->delegate) && result == 0)
+    if (ios->flush_on_close && neo4j_ios_flush(ios->delegate) && result == 0)
     {
         result = -1;
     }

@@ -34,4 +34,7 @@ static inline neo4j_iostream_t *neo4j_loopback_iostream(ring_buffer_t *buffer)
  */
 void neo4j_memiostream_break_writes(neo4j_iostream_t *stream);
 
+/** Number of write/writev calls made on the stream. */
+unsigned int neo4j_memiostream_writes(neo4j_iostream_t *stream);
+
 #endif/*MEMIOSTREAM_H*/

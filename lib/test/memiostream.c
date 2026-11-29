@@ -25,6 +25,7 @@ struct memiostream {
     neo4j_iostream_t iostream;
     ring_buffer_t *inbuffer;
     ring_buffer_t *outbuffer;
+    unsigned int writes; // write/writev calls, to assert how many writes a burst costs
 };
 
 static ssize_t memios_read(neo4j_iostream_t *stream, void *buf, size_t nbyte);
@@ -98,6 +99,7 @@ ssize_t memios_write(neo4j_iostream_t *stream, const void *buf, size_t nbyte)
         errno = EPIPE;
         return -1;
     }
+    ios->writes++;
     return rb_append(ios->outbuffer, buf, nbyte);
 }
 
@@ -112,6 +114,7 @@ ssize_t memios_writev(neo4j_iostream_t *stream,
         return -1;
     }
 
+    ios->writes++;
     return rb_appendv(ios->outbuffer, iov, iovcnt);
 }
 
@@ -156,4 +159,10 @@ void neo4j_memiostream_break_writes(neo4j_iostream_t *stream)
 {
     struct memiostream *ios = (struct memiostream *)stream; // iostream is the first member
     ios->outbuffer = NULL;
+}
+
+
+unsigned int neo4j_memiostream_writes(neo4j_iostream_t *stream)
+{
+    return ((struct memiostream *)stream)->writes; // iostream is the first member
 }

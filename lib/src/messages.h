@@ -83,6 +83,15 @@ int neo4j_message_send(neo4j_iostream_t *ios, neo4j_message_type_t type,
         uint16_t bsize, uint16_t max_chunk);
 
 /**
+ * As neo4j_message_send(), but the message is left in the stream's buffers:
+ * the caller must flush `ios` (one flush for a burst of messages).
+ */
+__neo4j_must_check
+int neo4j_message_send_unflushed(neo4j_iostream_t *ios, neo4j_message_type_t type,
+        const neo4j_value_t *argv, uint16_t argc, uint8_t *buffer,
+        uint16_t bsize, uint16_t max_chunk);
+
+/**
  * Receive a message on a connection.
  *
  * This call may block until data is available from the network.

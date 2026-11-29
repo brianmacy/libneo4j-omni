@@ -640,8 +640,8 @@ bool neo4j_credentials_expired(const neo4j_connection_t *connection)
 }
 
 
-int neo4j_connection_send(neo4j_connection_t *connection,
-        neo4j_message_type_t type, const neo4j_value_t *argv, uint16_t argc)
+static int connection_send(neo4j_connection_t *connection,
+        neo4j_message_type_t type, const neo4j_value_t *argv, uint16_t argc, bool flush)
 {
     REQUIRE(connection != NULL, -1);
     if (connection->iostream == NULL)
@@ -652,9 +652,17 @@ int neo4j_connection_send(neo4j_connection_t *connection,
 
 
     const neo4j_config_t *config = connection->config;
-    int res = neo4j_message_send(connection->iostream, type, argv, argc,
-            connection->snd_buffer, config->snd_min_chunk_size,
-            config->snd_max_chunk_size);
+    int res;
+    if (type == NULL)
+    {
+        // flush only (end of a burst sent unflushed)
+        res = neo4j_ios_flush(connection->iostream);
+    }
+    else
+    {
+        res = (flush? neo4j_message_send : neo4j_message_send_unflushed)(connection->iostream, type, argv,
+                argc, connection->snd_buffer, config->snd_min_chunk_size, config->snd_max_chunk_size);
+    }
     if (res)
     {
         connection->broken = true;
@@ -668,6 +676,13 @@ int neo4j_connection_send(neo4j_connection_t *connection,
                 neo4j_strerror(errno, ebuf, sizeof(ebuf)));
     }
     return res;
+}
+
+
+int neo4j_connection_send(neo4j_connection_t *connection,
+        neo4j_message_type_t type, const neo4j_value_t *argv, uint16_t argc)
+{
+    return connection_send(connection, type, argv, argc, true);
 }
 
 
@@ -1078,6 +1093,8 @@ int send_requests(neo4j_connection_t *connection)
 {
     assert(connection != NULL);
 
+    // The burst is written unflushed and flushed once at the end: one write per burst, not per message.
+    unsigned int sent = 0;
     for (unsigned int i = connection->inflight_requests;
             i < connection->request_queue_depth &&
             i < connection->config->max_pipelined_requests &&
@@ -1091,18 +1108,23 @@ int send_requests(neo4j_connection_t *connection)
         /*   fprintf(stderr, "%s\n",neo4j_tostring(request->argv[0],buf,sizeof(buf))); */
         /* } */
 
-        if (neo4j_connection_send(connection, request->type,
-                    request->argv, request->argc))
+        if (connection_send(connection, request->type,
+                    request->argv, request->argc, false))
         {
             return -1;
         }
 
         (connection->inflight_requests)++;
+        sent++;
         neo4j_log_debug(connection->logger, "sent %s (%p) in %p",
                 neo4j_message_type_str(request->type),
                 (void *)request, (void *)connection);
     }
 
+    if (sent > 0 && connection_send(connection, NULL, NULL, 0, true))
+    {
+        return -1;
+    }
     return 0;
 }
 

@@ -18,6 +18,7 @@
 #include "../src/connection.h"
 #include "../src/util.h"
 #include "memiostream.h"
+#include "../src/buffering_iostream.h"
 #include <check.h>
 #include <errno.h>
 
@@ -132,6 +133,18 @@ neo4j_iostream_t *stub_failing_connect(
 {
     errno = STUB_FAILURE_CODE;
     return NULL;
+}
+
+
+// As stub_connect, but buffered like std_tcp_connect, so a test sees the writes the socket would see. The
+// buffering stream does not close client_ios (teardown does).
+static neo4j_iostream_t *stub_buffered_connect(struct neo4j_connection_factory *factory,
+        const char *hostname, unsigned int port, neo4j_config_t *config,
+        uint_fast32_t flags, struct neo4j_logger *logger)
+{
+    neo4j_iostream_t *ios = stub_connect(factory, hostname, port, config, flags, logger);
+    return (ios == NULL)? NULL : neo4j_buffering_iostream(ios, false,
+            neo4j_config_get_sndbuf_size(config), neo4j_config_get_rcvbuf_size(config));
 }
 
 
@@ -695,6 +708,41 @@ START_TEST (test_progress_sends_requests_queued_after_first_poll)
 END_TEST
 
 
+// A burst of queued requests is written with one flush, not one write per message.
+START_TEST (test_send_requests_flushes_once_per_burst)
+{
+    stub_factory.tcp_connect = stub_buffered_connect;
+    uint32_t version = htonl(4);
+    rb_append(in_rb, &version, sizeof(version));
+    queue_message(server_ios, NEO4J_SUCCESS_MESSAGE, &empty_map, 1); // INIT
+    neo4j_connection_t *connection = neo4j_connect(
+            "neo4j://localhost:7687", config, 0);
+    ck_assert_ptr_ne(connection, NULL);
+
+    struct received_response resp[4] = { { 1, NULL }, { 1, NULL }, { 1, NULL }, { 1, NULL } };
+    for (int i = 0; i < 4; i += 2)
+    {
+        ck_assert_int_eq(neo4j_session_run(connection, &mpool, "RETURN 1", neo4j_null, neo4j_null,
+                response_recv_callback, &resp[i]), 0);
+        ck_assert_int_eq(neo4j_session_pull_all(connection, -1, -1, &mpool,
+                response_recv_callback, &resp[i + 1]), 0);
+    }
+    for (int i = 0; i < 4; ++i)
+    {
+        queue_message(server_ios, NEO4J_SUCCESS_MESSAGE, NULL, 0);
+    }
+    unsigned int before = neo4j_memiostream_writes(client_ios);
+    ck_assert_int_eq(neo4j_session_sync(connection, NULL), 0);
+    ck_assert_int_eq(neo4j_memiostream_writes(client_ios) - before, 1);
+    for (int i = 0; i < 4; ++i)
+    {
+        ck_assert(resp[i].type == NEO4J_SUCCESS_MESSAGE);
+    }
+    neo4j_close(connection);
+}
+END_TEST
+
+
 START_TEST (test_sends_reset_on_reset)
 {
     uint32_t version = htonl(4);
@@ -1004,6 +1052,7 @@ TCase* connection_tcase(void)
     tcase_add_test(tc, test_pump_error_latches_failed);
     tcase_add_test(tc, test_queued_requests_keep_own_args);
     tcase_add_test(tc, test_progress_sends_requests_queued_after_first_poll);
+    tcase_add_test(tc, test_send_requests_flushes_once_per_burst);
     tcase_add_test(tc, test_sends_reset_on_reset);
     tcase_add_test(tc, test_drains_outstanding_requests_on_reset);
     tcase_add_test(tc, test_awaits_inflight_requests_on_reset);

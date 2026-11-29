@@ -123,9 +123,9 @@ neo4j_message_type_t neo4j_message_type_for_type(const char *mtype)
   return found_mt;
 }
 
-int neo4j_message_send(neo4j_iostream_t *ios, neo4j_message_type_t type,
+static int message_send(neo4j_iostream_t *ios, neo4j_message_type_t type,
         const neo4j_value_t *argv, uint16_t argc, uint8_t *buffer,
-        uint16_t bsize, uint16_t max_chunk)
+        uint16_t bsize, uint16_t max_chunk, bool flush)
 {
     REQUIRE(ios != NULL, -1);
     REQUIRE(argc == 0 || argv != NULL, -1);
@@ -133,18 +133,36 @@ int neo4j_message_send(neo4j_iostream_t *ios, neo4j_message_type_t type,
     struct neo4j_chunking_iostream chunking_ios;
     neo4j_iostream_t *cios = neo4j_chunking_iostream_init(&chunking_ios,
             ios, buffer, bsize, max_chunk);
+    chunking_ios.flush_on_close = flush;
     neo4j_value_t structure = neo4j_struct(type->struct_signature, argv, argc);
     if (neo4j_serialize(structure, cios))
     {
         return -1;
     }
 
-    // For a message smaller than the buffer, close writes the whole message (tail + end marker) and flushes.
+    // For a message smaller than the buffer, close writes the whole message (tail + end marker) and, when
+    // `flush`, flushes.
     if (neo4j_ios_close(cios))
     {
         return -1;
     }
     return 0;
+}
+
+
+int neo4j_message_send(neo4j_iostream_t *ios, neo4j_message_type_t type,
+        const neo4j_value_t *argv, uint16_t argc, uint8_t *buffer,
+        uint16_t bsize, uint16_t max_chunk)
+{
+    return message_send(ios, type, argv, argc, buffer, bsize, max_chunk, true);
+}
+
+
+int neo4j_message_send_unflushed(neo4j_iostream_t *ios, neo4j_message_type_t type,
+        const neo4j_value_t *argv, uint16_t argc, uint8_t *buffer,
+        uint16_t bsize, uint16_t max_chunk)
+{
+    return message_send(ios, type, argv, argc, buffer, bsize, max_chunk, false);
 }
 
 

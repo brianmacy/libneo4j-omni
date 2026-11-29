@@ -46,6 +46,7 @@ struct neo4j_chunking_iostream
     uint16_t snd_buffer_size;
     uint16_t snd_buffer_used;
     bool data_sent;
+    bool flush_on_close; // false: close writes the tail + end marker but leaves flushing to the caller
     int rcv_chunk_remaining;
     int rcv_errno;
 };
