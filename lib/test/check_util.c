@@ -18,6 +18,12 @@
 #include "../src/neo4j-client.h"
 #include "../src/util.h"
 #include "../src/iostream.h"
+#include "../src/network.h"
+#ifndef _WIN32
+#include <fcntl.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 #include <check.h>
 #include <errno.h>
 #include <limits.h>
@@ -208,6 +214,26 @@ START_TEST (test_readv_all_reports_zero_on_first_failure)
 END_TEST
 
 
+#ifndef _WIN32
+// #14: clearing must keep every other flag and setting must stick (the old `&= flags_to_clear` zeroed them all,
+// so the socket never went non-blocking and connect_timeout did nothing).
+START_TEST (test_update_socket_flags_masks)
+{
+    int sv[2];
+    ck_assert_int_eq(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0);
+    ck_assert_int_eq(update_socket_flags(sv[0], O_NONBLOCK, 0, NULL), 0);
+    ck_assert(fcntl(sv[0], F_GETFL, 0) & O_NONBLOCK);
+    ck_assert_int_eq(update_socket_flags(sv[0], 0, 0, NULL), 0);
+    ck_assert(fcntl(sv[0], F_GETFL, 0) & O_NONBLOCK);
+    ck_assert_int_eq(update_socket_flags(sv[0], 0, O_NONBLOCK, NULL), 0);
+    ck_assert(!(fcntl(sv[0], F_GETFL, 0) & O_NONBLOCK));
+    close(sv[0]);
+    close(sv[1]);
+}
+END_TEST
+#endif
+
+
 TCase* util_tcase(void)
 {
     TCase *tc = tcase_create("util");
@@ -218,5 +244,8 @@ TCase* util_tcase(void)
     tcase_add_test(tc, test_hostname_matching);
     tcase_add_test(tc, test_iov_skip_drops_only_zero_length);
     tcase_add_test(tc, test_readv_all_reports_zero_on_first_failure);
+#ifndef _WIN32
+    tcase_add_test(tc, test_update_socket_flags_masks);
+#endif
     return tc;
 }

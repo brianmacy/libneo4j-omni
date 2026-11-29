@@ -34,4 +34,21 @@ __neo4j_must_check
 int neo4j_connect_tcp_socket(const char *hostname, const char *servname,
         const neo4j_config_t *config, struct neo4j_logger *logger);
 
+#ifndef _WIN32
+/**
+ * Set and clear file status flags (F_SETFL) on a socket.
+ *
+ * @internal
+ *
+ * @param [fd] The socket.
+ * @param [flags_to_set] Flags to set.
+ * @param [flags_to_clear] Flags to clear; every other flag is left as it was.
+ * @param [logger] A logger, or `NULL`.
+ * @return 0 on success, or -1 on failure (errno will be set).
+ */
+__neo4j_must_check
+int update_socket_flags(int fd, int flags_to_set, int flags_to_clear,
+        struct neo4j_logger *logger);
+#endif
+
 #endif/*NEO4J_NETWORK_H*/

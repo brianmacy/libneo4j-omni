@@ -49,9 +49,6 @@ static int connect_with_timeout(int fd, const struct sockaddr *address,
 #ifdef _WIN32
 static int win32_set_nonblocking(int fd, bool nonblocking,
         neo4j_logger_t *logger);
-#else
-static int update_socket_flags(int fd, int flags_to_set, int flags_to_clear,
-        neo4j_logger_t *logger);
 #endif
 
 
@@ -363,7 +360,7 @@ int update_socket_flags(int fd, int flags_to_set, int flags_to_clear,
     }
 
     arg |= flags_to_set;
-    arg &= flags_to_clear;
+    arg &= ~flags_to_clear;
 
     if (fcntl(fd, F_SETFL, arg) < 0)
     {
