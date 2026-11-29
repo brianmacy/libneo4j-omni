@@ -2385,9 +2385,17 @@ const char *neo4j_fieldname(neo4j_result_stream_t *results,
  * next call to neo4j_fetch_next() or until the result stream is closed. To
  * hold the result longer, use neo4j_retain() and neo4j_release().
  *
+ * @attention Records are delivered as they arrive, so a statement that
+ * fails part way (for example on a constraint violation or a transaction
+ * timeout) may first return some records. Those records are provisional:
+ * the statement succeeded only once neo4j_fetch_next() returns `NULL` and
+ * neo4j_check_failure() returns 0. Whether any records precede the failure
+ * depends on network timing, so do not act irreversibly on a record until
+ * the stream has ended cleanly.
+ *
  * @param [results] The result stream.
- * @return The next result, or `NULL` if the stream is exahusted or an
- *         error has occurred (errno will be set).
+ * @return The next result, or `NULL` if the stream is exhausted or an
+ *         error has occurred (errno will be set; 0 when exhausted).
  */
 __neo4j_must_check
 neo4j_result_t *neo4j_fetch_next(neo4j_result_stream_t *results);
