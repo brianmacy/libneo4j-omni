@@ -793,6 +793,41 @@ START_TEST (test_progress_not_ready_on_noop_or_partial_reply)
 END_TEST
 
 
+// A FAILURE seen by a non-blocking pump sends the RESET but does not wait for its reply.
+START_TEST (test_progress_defers_reset_reply_after_failure)
+{
+    stub_factory.tcp_connect = stub_buffered_connect;
+    uint32_t version = htonl(4);
+    rb_append(in_rb, &version, sizeof(version));
+    queue_message(server_ios, NEO4J_SUCCESS_MESSAGE, &empty_map, 1); // INIT
+    neo4j_connection_t *connection = neo4j_connect(
+            "neo4j://localhost:7687", config, 0);
+    ck_assert_ptr_ne(connection, NULL);
+
+    struct received_response resp = { 1, NULL };
+    ck_assert_int_eq(neo4j_session_run(connection, &mpool, "RETURN 1", neo4j_null, neo4j_null,
+            response_recv_callback, &resp), 0);
+    queue_message(server_ios, NEO4J_FAILURE_MESSAGE, &failure_metadata, 1); // RUN
+    ck_assert_int_eq(neo4j_session_progress(connection, &(resp.condition)), 0);
+    ck_assert(resp.type == NEO4J_FAILURE_MESSAGE);
+    ck_assert(!connection->failed);
+    ck_assert_int_eq(connection->inflight_requests, 1); // the RESET, awaiting its reply
+
+    rb_discard(out_rb, 20); // HELLO + versions
+    const neo4j_value_t *argv;
+    uint16_t argc;
+    ck_assert(recv_message(server_ios, &mpool, &argv, &argc) == NEO4J_INIT_MESSAGE);
+    ck_assert(recv_message(server_ios, &mpool, &argv, &argc) == NEO4J_RUN_MESSAGE);
+    ck_assert(recv_message(server_ios, &mpool, &argv, &argc) == NEO4J_RESET_MESSAGE);
+
+    queue_message(server_ios, NEO4J_SUCCESS_MESSAGE, NULL, 0); // RESET
+    ck_assert_int_eq(neo4j_session_sync(connection, NULL), 0);
+    ck_assert_int_eq(connection->inflight_requests, 0);
+    neo4j_close(connection);
+}
+END_TEST
+
+
 START_TEST (test_sends_reset_on_reset)
 {
     uint32_t version = htonl(4);
@@ -1104,6 +1139,7 @@ TCase* connection_tcase(void)
     tcase_add_test(tc, test_progress_sends_requests_queued_after_first_poll);
     tcase_add_test(tc, test_send_requests_flushes_once_per_burst);
     tcase_add_test(tc, test_progress_not_ready_on_noop_or_partial_reply);
+    tcase_add_test(tc, test_progress_defers_reset_reply_after_failure);
     tcase_add_test(tc, test_sends_reset_on_reset);
     tcase_add_test(tc, test_drains_outstanding_requests_on_reset);
     tcase_add_test(tc, test_awaits_inflight_requests_on_reset);

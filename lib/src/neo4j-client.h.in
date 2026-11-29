@@ -2322,10 +2322,14 @@ int neo4j_check_failure(neo4j_result_stream_t *results);
  * Sends any queued requests and processes every reply already readable on
  * the connection (replies to earlier requests reach their own streams), then
  * reports whether this stream has its full result or has failed. It never
- * waits for data that has not arrived, with two documented exceptions: a
- * message whose first bytes have arrived is read to its end, and once a
+ * waits for data that has not arrived, with one documented exception: once a
  * FAILURE arrives the IGNORED replies that follow it (already sent by the
- * server) are read before returning.
+ * server) are read before returning. On a buffered connection (the default)
+ * a reply counts as arrived only when it is wholly buffered (or larger than
+ * the receive buffer), and a NOOP keep-alive is skipped; on an unbuffered
+ * one, a message whose first bytes have arrived is read to its end. The
+ * RESET that acknowledges a FAILURE is sent, and its reply is consumed by a
+ * later call.
  *
  * A result that is ready can be consumed with neo4j_fetch_next() and
  * neo4j_check_failure() without blocking.

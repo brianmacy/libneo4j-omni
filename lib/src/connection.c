@@ -78,7 +78,7 @@ static void pop_request(neo4j_connection_t* connection);
 static int initialize(neo4j_connection_t *connection);
 static int initialize_callback(void *cdata, neo4j_message_type_t type,
         const neo4j_value_t *argv, uint16_t argc);
-static int ack_failure(neo4j_connection_t *connection  );
+static int ack_failure(neo4j_connection_t *connection, bool nonblocking);
 static int ack_failure_callback(void *cdata, neo4j_message_type_t type,
        const neo4j_value_t *argv, uint16_t argc);
 
@@ -1043,7 +1043,7 @@ int session_pump(neo4j_connection_t *connection,
             }
             assert(connection->request_queue_depth == 0);
             neo4j_atomic_bool_set(&(connection->processing), false);
-            return ack_failure(connection);
+            return ack_failure(connection, nonblocking);
         }
 
         if (send_requests(connection))
@@ -1705,7 +1705,7 @@ cleanup:
 
 // in Bolt 3, ACK_FAILURE is eschewed for RESET message as
 // a response to server FAILURE.
-int ack_failure(neo4j_connection_t *connection)
+int ack_failure(neo4j_connection_t *connection, bool nonblocking)
 {
     assert(connection != NULL);
 
@@ -1727,6 +1727,13 @@ int ack_failure(neo4j_connection_t *connection)
             (connection->version < 3)? "ACK_FAILURE" : "RESET",
             (void *)req, (void *)connection);
 
+    if (nonblocking)
+    {
+        // Send the RESET but do not wait for its reply: it stays queued and a later pump consumes it in order,
+        // so a readiness check does not block on a round trip.
+        unsigned int pending = 1;
+        return session_pump(connection, &pending, true);
+    }
     return neo4j_session_sync(connection, NULL);
 }
 
