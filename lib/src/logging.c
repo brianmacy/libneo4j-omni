@@ -16,6 +16,7 @@
  */
 #include "../../config.h"
 #include "logging.h"
+#include "thread.h"
 #include "util.h"
 #include <assert.h>
 #include <errno.h>
@@ -51,9 +52,14 @@ static void std_logger_set_level(struct neo4j_logger *self,
         uint_fast8_t level);
 
 
+struct neo4j_std_logger_provider;
+
+// Loggers are shared by name across every connection using a provider, and connections run on many threads:
+// the provider's mutex guards its logger list and every logger's refcount and links.
 struct neo4j_std_logger
 {
     struct neo4j_logger _logger;
+    struct neo4j_std_logger_provider *provider; // NULL once the provider is freed
     unsigned int refcount;
     FILE *stream;
     volatile uint_fast8_t level;
@@ -70,6 +76,7 @@ struct neo4j_std_logger_provider
     FILE *stream;
     uint_fast8_t level;
     uint_fast32_t flags;
+    neo4j_mutex_t mutex;
     struct neo4j_std_logger loggers;
 };
 
@@ -87,6 +94,12 @@ struct neo4j_logger_provider *neo4j_std_logger_provider(FILE *stream,
     std_provider->stream = stream;
     std_provider->level = level;
     std_provider->flags = flags;
+    if (neo4j_mutex_init(&(std_provider->mutex)) != 0)
+    {
+        free(std_provider);
+        errno = ENOMEM;
+        return NULL;
+    }
 
     struct neo4j_logger_provider *provider = &(std_provider->_provider);
     provider->get_logger = std_provider_get_logger;
@@ -99,10 +112,18 @@ void neo4j_std_logger_provider_free(struct neo4j_logger_provider *provider)
     struct neo4j_std_logger_provider *p = container_of(provider,
         struct neo4j_std_logger_provider, _provider);
     assert(p->loggers.prev == NULL);
+    // loggers still retained outlive the provider, detached from it (and from its mutex)
+    neo4j_mutex_lock(&(p->mutex));
+    for (struct neo4j_std_logger *l = p->loggers.next; l != NULL; l = l->next)
+    {
+        l->provider = NULL;
+    }
     if (p->loggers.next != NULL)
     {
         p->loggers.next->prev = NULL;
     }
+    neo4j_mutex_unlock(&(p->mutex));
+    neo4j_mutex_destroy(&(p->mutex));
     p->stream = NULL;
     free(p);
 }
@@ -114,16 +135,22 @@ struct neo4j_logger *std_provider_get_logger(struct neo4j_logger_provider *self,
     struct neo4j_std_logger_provider *p = container_of(self,
         struct neo4j_std_logger_provider, _provider);
 
+    neo4j_mutex_lock(&(p->mutex));
     struct neo4j_std_logger *stdlogger = find_std_logger(p->loggers.next, name);
     if (stdlogger == NULL)
     {
         stdlogger = new_std_logger(p->stream, p->level, p->flags, name);
         if (stdlogger == NULL)
         {
+            int errsv = errno;
+            neo4j_mutex_unlock(&(p->mutex));
+            errno = errsv;
             return NULL;
         }
+        stdlogger->provider = p;
         std_logger_list_add(&(p->loggers), stdlogger);
     }
+    neo4j_mutex_unlock(&(p->mutex));
 
     return &(stdlogger->_logger);
 }
@@ -184,7 +211,16 @@ struct neo4j_logger *std_logger_retain(struct neo4j_logger *self)
 {
     struct neo4j_std_logger *logger = container_of(self,
             struct neo4j_std_logger, _logger);
+    struct neo4j_std_logger_provider *p = logger->provider;
+    if (p != NULL)
+    {
+        neo4j_mutex_lock(&(p->mutex));
+    }
     ++(logger->refcount);
+    if (p != NULL)
+    {
+        neo4j_mutex_unlock(&(p->mutex));
+    }
     return self;
 }
 
@@ -193,9 +229,22 @@ void std_logger_release(struct neo4j_logger *self)
 {
     struct neo4j_std_logger *logger = container_of(self,
             struct neo4j_std_logger, _logger);
-    if (--(logger->refcount) == 0)
+    struct neo4j_std_logger_provider *p = logger->provider;
+    if (p != NULL)
+    {
+        neo4j_mutex_lock(&(p->mutex));
+    }
+    bool last = (--(logger->refcount) == 0);
+    if (last)
     {
         std_logger_list_remove(logger);
+    }
+    if (p != NULL)
+    {
+        neo4j_mutex_unlock(&(p->mutex));
+    }
+    if (last)
+    {
         free(logger->name);
         free(logger);
     }

@@ -17,6 +17,7 @@
 #include "../../config.h"
 #include "../src/logging.h"
 #include <check.h>
+#include <pthread.h>
 
 
 struct log_event
@@ -167,6 +168,48 @@ START_TEST (std_logger_provider_returns_same_logger_for_name)
 END_TEST
 
 
+static void *churn_logger(void *arg)
+{
+    struct neo4j_logger_provider *provider = arg;
+    for (int i = 0; i < 20000; ++i)
+    {
+        neo4j_logger_t *logger = provider->get_logger(provider, "connection");
+        if (logger == NULL)
+        {
+            return (void *)1;
+        }
+        neo4j_logger_retain(logger);
+        neo4j_logger_release(logger);
+        neo4j_logger_release(logger);
+    }
+    return NULL;
+}
+
+
+// Connections on different threads share a provider's loggers by name: getting, retaining and releasing them
+// concurrently must not lose a count (an unsynchronised refcount frees a logger still in use; ASan sees it).
+START_TEST (std_logger_provider_is_thread_safe)
+{
+    struct neo4j_logger_provider *provider =
+        neo4j_std_logger_provider(stderr, NEO4J_LOG_ERROR, 0);
+    ck_assert(provider != NULL);
+
+    pthread_t threads[8];
+    for (unsigned i = 0; i < 8; ++i)
+    {
+        ck_assert_int_eq(pthread_create(&threads[i], NULL, churn_logger, provider), 0);
+    }
+    for (unsigned i = 0; i < 8; ++i)
+    {
+        void *result;
+        ck_assert_int_eq(pthread_join(threads[i], &result), 0);
+        ck_assert_ptr_eq(result, NULL);
+    }
+    neo4j_std_logger_provider_free(provider);
+}
+END_TEST
+
+
 TCase* logging_tcase(void)
 {
     TCase *tc = tcase_create("logging");
@@ -174,5 +217,6 @@ TCase* logging_tcase(void)
     tcase_add_test(tc, test_logging_handles_null_logger);
     tcase_add_test(tc, test_logging_logs_event);
     tcase_add_test(tc, std_logger_provider_returns_same_logger_for_name);
+    tcase_add_test(tc, std_logger_provider_is_thread_safe);
     return tc;
 }

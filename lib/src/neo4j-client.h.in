@@ -341,7 +341,11 @@ struct neo4j_logger_provider *neo4j_std_logger_provider(FILE *stream,
 /**
  * Free a standard logger provider.
  *
- * Provider must have been obtained via neo4j_std_logger_provider().
+ * Provider must have been obtained via neo4j_std_logger_provider(). The
+ * provider's loggers may be obtained, retained and released from any thread.
+ * A logger still retained when the provider is freed keeps working, but is
+ * no longer synchronised: free the provider after the connections using it
+ * are closed.
  *
  * @param [provider] The provider to free.
  */
