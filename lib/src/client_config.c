@@ -135,12 +135,22 @@ neo4j_config_t *neo4j_config_dup(const neo4j_config_t *config)
         return neo4j_new_config();
     }
     neo4j_config_t *dup = malloc(sizeof(neo4j_config_t));
-    if (config == NULL)
+    if (dup == NULL)
     {
         return NULL;
     }
 
     memcpy(dup, config, sizeof(neo4j_config_t));
+    // The copy aliases every owned string of the source. Clear them before duplicating, so a strdup failure part-way
+    // through frees only the copies made so far (neo4j_config_free), never the source's strings.
+    dup->username = NULL;
+    dup->password = NULL;
+#ifdef HAVE_TLS
+    dup->tls_private_key_file = NULL;
+    dup->tls_ca_file = NULL;
+    dup->tls_ca_dir = NULL;
+#endif
+    dup->known_hosts_file = NULL;
     if (strdup_null(&(dup->username), config->username))
     {
         goto failure;
