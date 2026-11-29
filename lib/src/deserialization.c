@@ -592,7 +592,7 @@ int list16_deserialize(uint8_t marker, neo4j_iostream_t *stream,
 int list32_deserialize(uint8_t marker, neo4j_iostream_t *stream,
         neo4j_mpool_t *pool, neo4j_value_t *value)
 {
-    uint16_t nitems;
+    uint32_t nitems;
     if (neo4j_ios_read_all(stream, &nitems, sizeof(nitems), NULL) < 0)
     {
         return -1;

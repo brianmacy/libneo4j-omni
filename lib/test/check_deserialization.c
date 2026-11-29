@@ -530,6 +530,27 @@ START_TEST (deserialize_list8)
 END_TEST
 
 
+// #13: the LIST_32 count is 4 bytes; reading 2 desynchronises the stream.
+START_TEST (deserialize_list32)
+{
+    uint8_t bytes[] = { 0xD6, 0x00, 0x00, 0x00, 0x02, 0x07, 0x09, 0x2A };
+    rb_append(rb, bytes, sizeof(bytes));
+
+    neo4j_value_t value;
+    int n = neo4j_deserialize(ios, &mpool, &value);
+    ck_assert_int_eq(n, 0);
+    ck_assert_int_eq(neo4j_type(value), NEO4J_LIST);
+    ck_assert_int_eq(neo4j_list_length(value), 2);
+    ck_assert_int_eq(neo4j_int_value(neo4j_list_get(value, 0)), 7);
+    ck_assert_int_eq(neo4j_int_value(neo4j_list_get(value, 1)), 9);
+    n = neo4j_deserialize(ios, &mpool, &value);
+    ck_assert_int_eq(n, 0);
+    ck_assert_int_eq(neo4j_int_value(value), 42);
+    ck_assert(rb_is_empty(rb));
+}
+END_TEST
+
+
 START_TEST (deserialize_list16)
 {
     uint8_t bytes[] =
@@ -1070,6 +1091,7 @@ TCase* deserialization_tcase(void)
     tcase_add_test(tc, deserialize_string16);
     tcase_add_test(tc, deserialize_list8);
     tcase_add_test(tc, deserialize_list16);
+    tcase_add_test(tc, deserialize_list32);
     tcase_add_test(tc, deserialize_map8);
     tcase_add_test(tc, deserialize_map8_with_invalid_key_type);
     tcase_add_test(tc, deserialize_struct8);
