@@ -2258,7 +2258,9 @@ const char *neo4j_tx_dbname(neo4j_transaction_t *tx);
  * Retrieve the failure code of a failed transaction as a string.
  *
  * @param [tx] The transaction.
- * @return string (the failure code)
+ * @return The whole failure code, NUL-terminated; `""` if there is none, or `NULL` with errno
+ *         set if it is not a string or cannot be copied. Owned by the
+ *         transaction and valid until neo4j_free_tx().
  */
 __neo4j_must_check
 const char *neo4j_tx_failure_code(neo4j_transaction_t *tx);
@@ -2267,7 +2269,9 @@ const char *neo4j_tx_failure_code(neo4j_transaction_t *tx);
  * Retrieve the failure message of a failed transaction as a string.
  *
  * @param [tx] The transaction.
- * @return string (the failure message)
+ * @return The whole failure message, NUL-terminated; `""` if there is none, or `NULL` with errno
+ *         set if it is not a string or cannot be copied. Owned by the
+ *         transaction and valid until neo4j_free_tx().
  */
 __neo4j_must_check
 const char *neo4j_tx_failure_message(neo4j_transaction_t *tx);
@@ -2276,7 +2280,9 @@ const char *neo4j_tx_failure_message(neo4j_transaction_t *tx);
  * Retrieve the server's bookmark of a committed transaction as a string.
  *
  * @param [tx] The transaction.
- * @return string (the bookmark token)
+ * @return The whole bookmark token, NUL-terminated; `NULL` if there is none, or `NULL` with errno
+ *         set if it is not a string or cannot be copied. Owned by the
+ *         transaction and valid until neo4j_free_tx().
  */
 __neo4j_must_check
 const char *neo4j_tx_commit_bookmark(neo4j_transaction_t *tx);

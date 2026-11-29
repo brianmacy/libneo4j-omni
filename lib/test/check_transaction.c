@@ -25,6 +25,7 @@
 #include "../src/transaction.h"
 #include "memiostream.h"
 #include <check.h>
+#include <string.h>
 #include <assert.h>
 #include <errno.h>
 
@@ -400,6 +401,34 @@ static void queue_reset_success(void)
 }
 
 
+// The failure code and message come back whole (a 128-byte buffer truncated them) and stay valid while the
+// tx lives, across further accessor calls.
+START_TEST (test_failure_message_is_not_truncated)
+{
+    char message[301];
+    memset(message, 'm', 300);
+    message[300] = '\0';
+    neo4j_map_entry_t fields[2] =
+        { neo4j_map_entry("code", neo4j_string("Neo.ClientError.Statement.SyntaxError")),
+          neo4j_map_entry("message", neo4j_string(message)) };
+    neo4j_value_t argv[1] = { neo4j_map(fields, 2) };
+    queue_message(server_ios, NEO4J_FAILURE_MESSAGE, argv, 1); // BEGIN fails
+    queue_reset_success();
+
+    neo4j_transaction_t *tx = neo4j_begin_tx(connection, -1, NULL, "neo4j");
+    ck_assert_ptr_ne(tx, NULL);
+    ck_assert_int_ne(neo4j_tx_failure(tx), 0);
+    const char *got = neo4j_tx_failure_message(tx);
+    ck_assert_ptr_ne(got, NULL);
+    ck_assert_int_eq(strlen(got), 300);
+    ck_assert_str_eq(got, message);
+    ck_assert_str_eq(neo4j_tx_failure_code(tx), "Neo.ClientError.Statement.SyntaxError");
+    ck_assert_ptr_eq(neo4j_tx_failure_message(tx), got); // cached, not overwritten
+    neo4j_free_tx(tx);
+}
+END_TEST
+
+
 // #2: a statement FAILURE makes the client send RESET, which rolls the server transaction back. The tx must then
 // be defunct, so a following run is refused instead of running as an autocommit statement.
 START_TEST (test_statement_failure_makes_tx_defunct)
@@ -504,6 +533,7 @@ TCase* transaction_tcase(void) {
   tcase_add_test(tc, test_transaction);
   tcase_add_test(tc, test_begin_drained_without_reply_fails);
   tcase_add_test(tc, test_begin_without_dbname_uses_server_default);
+  tcase_add_test(tc, test_failure_message_is_not_truncated);
   tcase_add_test(tc, test_statement_failure_makes_tx_defunct);
   tcase_add_test(tc, test_commit_ignored_after_pipelined_failure_fails);
   tcase_add_test(tc, test_rollback_ignored_after_pipelined_failure_succeeds);

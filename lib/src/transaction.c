@@ -26,14 +26,6 @@
 #include <assert.h>
 #include <string.h>
 #include <stddef.h>
-#if defined(__APPLE__)
-/* macOS libc ships no <threads.h>; `thread_local` is only a C11 spelling of _Thread_local. */
-#ifndef thread_local
-#define thread_local _Thread_local
-#endif
-#elif !defined(_WIN32)
-#include <threads.h> /* thread_local; Win32: win32_compat.h */
-#endif
 #ifndef _WIN32
 #include <unistd.h>
 #endif
@@ -601,14 +593,34 @@ const char *neo4j_tx_dbname(neo4j_transaction_t *tx)
   return tx->dbname;
 }
 
+// The whole string value as a NUL-terminated copy in tx->mpool, valid until neo4j_free_tx (the 128-byte
+// thread_local buffer it replaces truncated server messages, and the next call overwrote it). NULL if the
+// value is not a string (errno EINVAL) or the copy cannot be allocated (errno ENOMEM).
+static const char *tx_cstr(neo4j_transaction_t *tx, neo4j_value_t value, struct tx_cstr *cache)
+{
+  REQUIRE(neo4j_type(value) == NEO4J_STRING, NULL);
+  const char *src = neo4j_ustring_value(value);
+  if (cache->str == NULL || cache->src != src) {
+    unsigned int length = neo4j_string_length(value);
+    char *str = neo4j_mpool_alloc(&tx->mpool, (size_t)length + 1);
+    if (str == NULL) {
+      return NULL;
+    }
+    memcpy(str, src, length);
+    str[length] = '\0';
+    cache->src = src;
+    cache->str = str;
+  }
+  return cache->str;
+}
+
 const char *neo4j_tx_failure_code(neo4j_transaction_t *tx)
 {
   REQUIRE(tx != NULL, NULL);
   if (neo4j_is_null(tx->failure_code)) {
     return "";
   }
-  static thread_local char buf[128];
-  return neo4j_string_value(tx->failure_code, buf, 128);
+  return tx_cstr(tx, tx->failure_code, &tx->failure_code_str);
 }
 
 const char *neo4j_tx_failure_message(neo4j_transaction_t *tx)
@@ -617,8 +629,7 @@ const char *neo4j_tx_failure_message(neo4j_transaction_t *tx)
   if (neo4j_is_null(tx->failure_message)) {
     return "";
   }
-  static thread_local char buf[128];
-  return neo4j_string_value(tx->failure_message, buf, 128);
+  return tx_cstr(tx, tx->failure_message, &tx->failure_message_str);
 }
 
 const char *neo4j_tx_commit_bookmark(neo4j_transaction_t *tx)
@@ -627,8 +638,7 @@ const char *neo4j_tx_commit_bookmark(neo4j_transaction_t *tx)
   if (neo4j_is_null(tx->commit_bookmark)) {
     return NULL;
   }
-  static thread_local char buf[128];
-  return neo4j_string_value(tx->commit_bookmark, buf, 128);
+  return tx_cstr(tx, tx->commit_bookmark, &tx->commit_bookmark_str);
 }
 
 // destructor

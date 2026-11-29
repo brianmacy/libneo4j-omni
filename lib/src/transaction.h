@@ -73,6 +73,8 @@ struct neo4j_transaction
   char *dbname; // client-side database name string (Bolt 4+)
   neo4j_value_t failure_code; // server-side failure code (neo4j_string)
   neo4j_value_t failure_message; // server-side failure message (neo4j_string)
+  // NUL-terminated copies the accessors return, in mpool, keyed by the string they copy
+  struct tx_cstr { const char *src; char *str; } failure_code_str, failure_message_str, commit_bookmark_str;
 };
 
 #endif/*NEO4J_TRANSACTION_H*/
