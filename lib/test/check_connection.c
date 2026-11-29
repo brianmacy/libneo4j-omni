@@ -81,6 +81,10 @@ static void setup(void)
     server_ios = neo4j_memiostream(out_rb, in_rb);
 
     stub_factory.tcp_connect = stub_connect;
+    // a test may change the credentials stub_connect expects; restore them, or under CK_FORK=no (the
+    // ASan run) every later test inherits that test's credentials
+    username = "user";
+    password = "pass";
     config = neo4j_new_config();
     neo4j_config_set_logger_provider(config, logger_provider);
     neo4j_config_set_connection_factory(config, &stub_factory);
