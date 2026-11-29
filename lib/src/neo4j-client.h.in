@@ -2114,7 +2114,8 @@ int neo4j_set_extra(neo4j_value_t map);
  *        the server-side setting (dbms.transaction.timeout) applies. 0 is sent and means no timeout, overriding
  *        the server default; pass -1, not 0, to get the server default.
  * @param [tx_mode] Transaction mode string: "r" - read, "w" - write. If NULL, defaults to "w".
- * @param [dbname] Name of database in which to exec txn (no effect unless Neo4j 4+)
+ * @param [dbname] Name of database in which to exec txn, or `NULL` for the
+ *        server default (no effect unless Neo4j 4+)
  * @return A `neo4j_transaction_t` tx. If tx->failed is set, the call failed; check tx->failure_code.
  *
  */

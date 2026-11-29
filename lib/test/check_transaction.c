@@ -362,6 +362,21 @@ START_TEST (test_begin_drained_without_reply_fails)
 }
 END_TEST
 
+// No database name means the server default: the tx reports none, and BEGIN goes out (the name used to be
+// strdup'd unconditionally, which crashes on NULL).
+START_TEST (test_begin_without_dbname_uses_server_default)
+{
+    neo4j_value_t empty_map = neo4j_map(NULL, 0);
+    queue_message(server_ios, NEO4J_SUCCESS_MESSAGE, &empty_map, 1); // BEGIN
+    neo4j_transaction_t *tx = neo4j_begin_tx(connection, -1, NULL, NULL);
+    ck_assert_ptr_ne(tx, NULL);
+    ck_assert_int_eq(neo4j_tx_failure(tx), 0);
+    ck_assert_ptr_eq(neo4j_tx_dbname(tx), NULL);
+    ck_assert(neo4j_tx_is_open(tx));
+    neo4j_free_tx(tx);
+}
+END_TEST
+
 static void queue_failure_code(const char *code)
 {
     neo4j_map_entry_t fields[2] =
@@ -488,6 +503,7 @@ TCase* transaction_tcase(void) {
   tcase_add_checked_fixture(tc, setup, teardown);
   tcase_add_test(tc, test_transaction);
   tcase_add_test(tc, test_begin_drained_without_reply_fails);
+  tcase_add_test(tc, test_begin_without_dbname_uses_server_default);
   tcase_add_test(tc, test_statement_failure_makes_tx_defunct);
   tcase_add_test(tc, test_commit_ignored_after_pipelined_failure_fails);
   tcase_add_test(tc, test_rollback_ignored_after_pipelined_failure_succeeds);

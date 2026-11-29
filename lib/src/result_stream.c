@@ -427,6 +427,10 @@ run_result_stream_t *run_rs_open(neo4j_connection_t *connection)
 
     run_result_stream_t *results = neo4j_calloc(config->allocator,
             NULL, 1, sizeof(run_result_stream_t));
+    if (results == NULL)
+    {
+        return NULL; // errno set
+    }
 
     results->connection = connection;
     results->logger = neo4j_get_logger(config, "results");

@@ -84,6 +84,10 @@ neo4j_transaction_t *neo4j_begin_tx(neo4j_connection_t *connection,
         return NULL;
       }
     neo4j_transaction_t *tx = new_transaction(config, connection, tx_timeout, tx_mode, dbname);
+    if (tx == NULL)
+      {
+        return NULL; // errno set
+      }
     if (neo4j_session_transact(connection, "BEGIN", begin_callback, tx))
       {
         neo4j_log_error_errno(tx->logger, "tx begin failed");
@@ -440,6 +444,14 @@ bool tx_defunct(neo4j_transaction_t *tx)
 neo4j_transaction_t *new_transaction(neo4j_config_t *config, neo4j_connection_t *connection, int timeout, const char *mode, const char *dbname) {
   neo4j_transaction_t *tx = neo4j_calloc(config->allocator,
                                          NULL, 1, sizeof(neo4j_transaction_t));
+  if (tx == NULL) {
+    return NULL; // errno set
+  }
+  // no database name means the server's default (neo4j_tx_dbname returns NULL)
+  if (dbname != NULL && (tx->dbname = strdup(dbname)) == NULL) {
+    neo4j_free(config->allocator, tx);
+    return NULL;
+  }
   tx->allocator = config->allocator;
   tx->logger = neo4j_get_logger(config, "transactions");
   tx->connection = connection;
@@ -452,7 +464,6 @@ neo4j_transaction_t *new_transaction(neo4j_config_t *config, neo4j_connection_t 
 
   tx->timeout = timeout;
   tx->mode = ( (mode == NULL || strcmp(mode, "r")) ? "w" : "r" );
-  tx->dbname = strdup(dbname);
   tx->is_open = 0;
   tx->is_expired = 0;
   tx->failed = 0;
