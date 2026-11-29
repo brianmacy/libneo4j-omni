@@ -385,14 +385,13 @@ unsigned int iov_skip(struct iovec *diov, const struct iovec *siov,
     }
 
     // copy remaining iovectors unchanged
-    for (; si < iovcnt; di++, si++)
+    for (; si < iovcnt; si++)
     {
         if (siov[si].iov_len == 0)
         {
-            si++;
             continue;
         }
-        diov[di] = siov[si];
+        diov[di++] = siov[si];
     }
 
     return di;

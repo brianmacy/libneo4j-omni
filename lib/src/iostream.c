@@ -31,6 +31,7 @@ int neo4j_ios_read_all(neo4j_iostream_t *stream,
     assert(buf != NULL);
     assert(nbyte > 0);
     ENSURE_NOT_NULL(size_t, received, 0);
+    *received = 0; // every failure path, EMSGSIZE included, reports a count
     if (nbyte > SSIZE_MAX)
     {
         errno = EMSGSIZE;
@@ -73,6 +74,7 @@ int neo4j_ios_readv_all(neo4j_iostream_t *stream,
     assert(iov != NULL);
     assert(iovcnt > 0);
     ENSURE_NOT_NULL(size_t, received, 0);
+    *received = 0; // every failure path, EMSGSIZE included, reports a count
     size_t total = iovlen(iov, iovcnt);
     if (total > SSIZE_MAX || iovcnt > IOV_MAX)
     {
@@ -128,6 +130,7 @@ int neo4j_ios_nonconst_readv_all(neo4j_iostream_t *stream,
     assert(iov != NULL);
     assert(iovcnt > 0);
     ENSURE_NOT_NULL(size_t, received, 0);
+    *received = 0; // every failure path, EMSGSIZE included, reports a count
     size_t total = iovlen(iov, iovcnt);
     if (total > SSIZE_MAX)
     {
@@ -170,6 +173,7 @@ int neo4j_ios_write_all(neo4j_iostream_t *stream,
     assert(buf != NULL);
     assert(nbyte > 0);
     ENSURE_NOT_NULL(size_t, written, 0);
+    *written = 0; // every failure path, EMSGSIZE included, reports a count
     if (nbyte > SSIZE_MAX)
     {
         errno = EMSGSIZE;
@@ -207,6 +211,7 @@ int neo4j_ios_writev_all(neo4j_iostream_t *stream,
     assert(iov != NULL);
     assert(iovcnt > 0);
     ENSURE_NOT_NULL(size_t, written, 0);
+    *written = 0; // every failure path, EMSGSIZE included, reports a count
     size_t total = iovlen(iov, iovcnt);
     if (total > SSIZE_MAX || iovcnt > IOV_MAX)
     {
@@ -256,6 +261,7 @@ int neo4j_ios_nonconst_writev_all(neo4j_iostream_t *stream,
     assert(iov != NULL);
     assert(iovcnt > 0);
     ENSURE_NOT_NULL(size_t, written, 0);
+    *written = 0; // every failure path, EMSGSIZE included, reports a count
     size_t total = iovlen(iov, iovcnt);
     if (total > SSIZE_MAX)
     {

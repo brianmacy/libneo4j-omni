@@ -17,9 +17,11 @@
 #include "../../config.h"
 #include "../src/neo4j-client.h"
 #include "../src/util.h"
+#include "../src/iostream.h"
 #include <check.h>
 #include <errno.h>
 #include <limits.h>
+#include <string.h>
 
 
 START_TEST (test_neo4j_dirname)
@@ -156,6 +158,56 @@ START_TEST (test_hostname_matching)
 END_TEST
 
 
+// #6: a zero-length iovector after the skip point must be dropped alone; the next one must be kept and no
+// destination slot left unwritten.
+START_TEST (test_iov_skip_drops_only_zero_length)
+{
+    char a[4], b[4], c[4];
+    struct iovec siov[4] = {
+        { a, sizeof(a) }, { b, 0 }, { c, sizeof(c) }, { a, 2 } };
+    struct iovec diov[4];
+    memset(diov, 0xA5, sizeof(diov));
+    unsigned int n = iov_skip(diov, siov, 4, 1);
+    ck_assert_uint_eq(n, 3);
+    ck_assert_ptr_eq(diov[0].iov_base, a + 1);
+    ck_assert_uint_eq(diov[0].iov_len, 3);
+    ck_assert_ptr_eq(diov[1].iov_base, c);
+    ck_assert_uint_eq(diov[1].iov_len, sizeof(c));
+    ck_assert_ptr_eq(diov[2].iov_base, a);
+    ck_assert_uint_eq(diov[2].iov_len, 2);
+    ck_assert_uint_eq(iovlen(diov, n), 3 + sizeof(c) + 2);
+}
+END_TEST
+
+
+static ssize_t failing_readv(struct neo4j_iostream *self, const struct iovec *iov, unsigned int iovcnt)
+{
+    errno = EIO;
+    return -1;
+}
+
+
+// #7: readv_all/writev_all must report 0 bytes when the first call fails, not leave *received unwritten
+// (chunking_iostream reads it on that path).
+START_TEST (test_readv_all_reports_zero_on_first_failure)
+{
+    struct neo4j_iostream ios;
+    memset(&ios, 0, sizeof(ios));
+    ios.readv = failing_readv;
+    ios.writev = (ssize_t (*)(struct neo4j_iostream *, const struct iovec *, unsigned int))failing_readv;
+    char buf[8];
+    struct iovec iov[1] = { { buf, sizeof(buf) } };
+    size_t received = 12345;
+    ck_assert_int_eq(neo4j_ios_readv_all(&ios, iov, 1, &received), -1);
+    ck_assert_int_eq(errno, EIO);
+    ck_assert_uint_eq(received, 0);
+    size_t written = 12345;
+    ck_assert_int_eq(neo4j_ios_writev_all(&ios, iov, 1, &written), -1);
+    ck_assert_uint_eq(written, 0);
+}
+END_TEST
+
+
 TCase* util_tcase(void)
 {
     TCase *tc = tcase_create("util");
@@ -164,5 +216,7 @@ TCase* util_tcase(void)
     tcase_add_test(tc, test_strcasecmp_indep);
     tcase_add_test(tc, test_strncasecmp_indep);
     tcase_add_test(tc, test_hostname_matching);
+    tcase_add_test(tc, test_iov_skip_drops_only_zero_length);
+    tcase_add_test(tc, test_readv_all_reports_zero_on_first_failure);
     return tc;
 }
