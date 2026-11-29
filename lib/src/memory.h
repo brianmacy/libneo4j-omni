@@ -202,6 +202,10 @@ __neo4j_malloc
 static inline void *neo4j_mpool_alloc(neo4j_mpool_t *pool, size_t size)
 {
     void *ptr = neo4j_alloc(pool->allocator, pool, size);
+    if (ptr == NULL)
+    {
+        return NULL; // errno set; never hand NULL to neo4j_mpool_add (it asserts)
+    }
     if (neo4j_mpool_add(pool, ptr) < 0)
     {
         int errsv = errno;
@@ -231,6 +235,10 @@ static inline void *neo4j_mpool_calloc(neo4j_mpool_t *pool,
         size_t count, size_t size)
 {
     void *ptr = neo4j_calloc(pool->allocator, pool, count, size);
+    if (ptr == NULL)
+    {
+        return NULL; // errno set; never hand NULL to neo4j_mpool_add (it asserts)
+    }
     if (neo4j_mpool_add(pool, ptr) < 0)
     {
         int errsv = errno;

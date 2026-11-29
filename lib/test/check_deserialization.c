@@ -22,6 +22,7 @@
 #include "memiostream.h"
 #include <check.h>
 #include <errno.h>
+#include <string.h>
 #include <unistd.h>
 
 
@@ -849,6 +850,122 @@ START_TEST (deserialize_node_with_incorrect_field_count)
 END_TEST
 
 
+// A NODE/REL declaring more fields than its 5.0 shape: refused before the fields are read, not read into
+// a 4/8-entry array (a heap overflow under ASan).
+START_TEST (deserialize_graph_struct_with_too_many_fields)
+{
+    const uint8_t sigs[] = { 0x4E, 0x52, 0x72 }; // NODE, REL, UNBOUND_REL
+    for (unsigned s = 0; s < sizeof(sigs); ++s)
+    {
+        uint8_t bytes[3 + 15];
+        bytes[0] = 0xDC;
+        bytes[1] = 15;
+        bytes[2] = sigs[s];
+        memset(bytes + 3, 0x01, 15); // fifteen tiny ints
+        rb_clear(rb);
+        rb_append(rb, bytes, sizeof(bytes));
+
+        neo4j_value_t value;
+        errno = 0;
+        ck_assert_int_eq(neo4j_deserialize(ios, &mpool, &value), -1);
+        ck_assert_int_eq(errno, EPROTO);
+    }
+}
+END_TEST
+
+
+// A 5.0 NODE whose element id is not a string.
+START_TEST (deserialize_node_with_non_string_element_id)
+{
+    uint8_t bytes[] = { 0xB4, 0x4E, 0x01, 0x90, 0xA0, 0x02 };
+    rb_append(rb, bytes, sizeof(bytes));
+
+    neo4j_value_t value;
+    ck_assert_int_eq(neo4j_deserialize(ios, &mpool, &value), -1);
+    ck_assert_int_eq(errno, EPROTO);
+}
+END_TEST
+
+
+// One byte per level nests a list: past the cap it is refused instead of recursing until the stack runs
+// out. The cap itself still parses.
+START_TEST (deserialize_nesting_is_capped)
+{
+    uint8_t bytes[300];
+    memset(bytes, 0x91, sizeof(bytes)); // list of one item, nested 300 deep
+    rb_append(rb, bytes, sizeof(bytes));
+    uint8_t leaf = 0x01;
+    rb_append(rb, &leaf, 1);
+
+    neo4j_value_t value;
+    errno = 0;
+    ck_assert_int_eq(neo4j_deserialize(ios, &mpool, &value), -1);
+    ck_assert_int_eq(errno, EPROTO);
+
+    rb_clear(rb);
+    memset(bytes, 0x91, 255);
+    rb_append(rb, bytes, 255);
+    rb_append(rb, &leaf, 1);
+    ck_assert_int_eq(neo4j_deserialize(ios, &mpool, &value), 0);
+    ck_assert_int_eq(neo4j_type(value), NEO4J_LIST);
+}
+END_TEST
+
+
+static void *capped_alloc(struct neo4j_memory_allocator *self, void *context, size_t size)
+{
+    if (size > 4096)
+    {
+        errno = ENOMEM;
+        return NULL;
+    }
+    return neo4j_std_memory_allocator.alloc(&neo4j_std_memory_allocator, context, size);
+}
+static void *capped_calloc(struct neo4j_memory_allocator *self, void *context, size_t count, size_t size)
+{
+    if (size != 0 && count > 4096 / size)
+    {
+        errno = ENOMEM;
+        return NULL;
+    }
+    return neo4j_std_memory_allocator.calloc(&neo4j_std_memory_allocator, context, count, size);
+}
+static void capped_free(struct neo4j_memory_allocator *self, void *ptr)
+{
+    neo4j_std_memory_allocator.free(&neo4j_std_memory_allocator, ptr);
+}
+static void capped_vfree(struct neo4j_memory_allocator *self, void **ptrs, size_t n)
+{
+    neo4j_std_memory_allocator.vfree(&neo4j_std_memory_allocator, ptrs, n);
+}
+
+
+// A failed allocation for a server-declared length (a 4G-entry list) is ENOMEM, not an assertion abort
+// in the pool.
+START_TEST (deserialize_failed_allocation_is_enomem)
+{
+    struct neo4j_memory_allocator capped =
+            { capped_alloc, capped_calloc, capped_free, capped_vfree };
+    neo4j_mpool_t pool = neo4j_mpool(&capped, 128);
+    const uint8_t headers[][5] = {
+        { 0xD6, 0xFF, 0xFF, 0xFF, 0xFF },  // list32
+        { 0xDA, 0xFF, 0xFF, 0xFF, 0xFF },  // map32
+        { 0xD2, 0xFF, 0xFF, 0xFF, 0xFF },  // string32
+    };
+    for (unsigned h = 0; h < sizeof(headers) / sizeof(headers[0]); ++h)
+    {
+        rb_clear(rb);
+        rb_append(rb, headers[h], sizeof(headers[h]));
+        neo4j_value_t value;
+        errno = 0;
+        ck_assert_int_eq(neo4j_deserialize(ios, &pool, &value), -1);
+        ck_assert_int_eq(errno, ENOMEM);
+    }
+    neo4j_mpool_drain(&pool);
+}
+END_TEST
+
+
 START_TEST (deserialize_node_with_incorrect_identifier_type)
 {
     uint8_t bytes[] =
@@ -1106,5 +1223,9 @@ TCase* deserialization_tcase(void)
     tcase_add_test(tc, deserialize_relationship);
     tcase_add_test(tc, deserialize_path);
     tcase_add_test(tc, deserialize_unbound_relationship);
+    tcase_add_test(tc, deserialize_graph_struct_with_too_many_fields);
+    tcase_add_test(tc, deserialize_node_with_non_string_element_id);
+    tcase_add_test(tc, deserialize_nesting_is_capped);
+    tcase_add_test(tc, deserialize_failed_allocation_is_enomem);
     return tc;
 }

@@ -22,6 +22,19 @@
 #include "values.h"
 #include <assert.h>
 #include <errno.h>
+#if defined(__APPLE__)
+/* macOS libc ships no <threads.h>; `thread_local` is only a C11 spelling of _Thread_local. */
+#ifndef thread_local
+#define thread_local _Thread_local
+#endif
+#elif !defined(_WIN32)
+#include <threads.h> /* thread_local; Win32: win32_compat.h */
+#endif
+
+// Lists, maps and structs recurse once per level; a server nesting deeper than this is refused with
+// EPROTO instead of being allowed to exhaust the stack (one byte per level is enough to send).
+#define NEO4J_MAX_VALUE_DEPTH 256
+static thread_local unsigned int value_depth;
 
 
 typedef int (*deserializer_t)(uint8_t marker, neo4j_iostream_t *stream,
@@ -351,7 +364,15 @@ int neo4j_deserialize(neo4j_iostream_t *stream, neo4j_mpool_t *pool,
         goto failure;
     }
 
-    if (deserialize(marker, stream, pool, value))
+    if (value_depth >= NEO4J_MAX_VALUE_DEPTH)
+    {
+        errno = EPROTO;
+        goto failure;
+    }
+    ++value_depth;
+    int result = deserialize(marker, stream, pool, value);
+    --value_depth;
+    if (result)
     {
         goto failure;
     }
@@ -769,6 +790,20 @@ int map_deserialize(uint32_t nentries, neo4j_iostream_t *stream,
 
 // implement element ids here:
 
+// The decimal text of a pre-5.0 integer id, as the element id a 5.0 server sends. Pool-owned, so it is
+// freed with the value (the asprintf'd copy it replaces was never freed).
+static neo4j_value_t int_elementid(neo4j_mpool_t *pool, neo4j_value_t id)
+{
+    char *eid = neo4j_mpool_alloc(pool, 21); // "-9223372036854775808" + NUL
+    if (eid == NULL)
+    {
+        return neo4j_null;
+    }
+    snprintf(eid, 21, "%lld", (long long)neo4j_int_value(id));
+    return neo4j_elementid(eid);
+}
+
+
 int struct_deserialize(uint16_t nfields, neo4j_iostream_t *stream,
         neo4j_mpool_t *pool, neo4j_value_t *value)
 {
@@ -778,25 +813,44 @@ int struct_deserialize(uint16_t nfields, neo4j_iostream_t *stream,
         return -1;
     }
 
-    neo4j_value_t *fields = NULL;
-    if (nfields > 0)
+    // Graph structs are rewritten to their 5.0 shape in place, so their array is sized for the 5.0 field
+    // count. Check the count the server declared BEFORE reading fields into it: a NODE declaring 15
+    // fields used to be read into a 4-entry array.
+    unsigned int nalloc = nfields;
+    switch (signature)
     {
-	switch (signature)
-	{
-	case NEO4J_NODE_SIGNATURE:
-	    fields = neo4j_mpool_calloc(pool, 4, sizeof(neo4j_value_t));
-	    break;
-	case NEO4J_REL_SIGNATURE:
-	    fields = neo4j_mpool_calloc(pool, 8, sizeof(neo4j_value_t));
-	    break;
-	case NEO4J_UNBOUND_REL_SIGNATURE:
-	    fields = neo4j_mpool_calloc(pool, 4, sizeof(neo4j_value_t));
-	    break;
-	default:
-	    fields = neo4j_mpool_calloc(pool, nfields, sizeof(neo4j_value_t));
-	    break;
-	}
-	
+    case NEO4J_NODE_SIGNATURE:
+    case NEO4J_UNBOUND_REL_SIGNATURE:
+        if (nfields != 3 && nfields != 4)
+        {
+            errno = EPROTO;
+            return -1;
+        }
+        nalloc = 4;
+        break;
+    case NEO4J_REL_SIGNATURE:
+        if (nfields != 5 && nfields != 8)
+        {
+            errno = EPROTO;
+            return -1;
+        }
+        nalloc = 8;
+        break;
+    case NEO4J_PATH_SIGNATURE:
+        if (nfields != 3)
+        {
+            errno = EPROTO;
+            return -1;
+        }
+        break;
+    default:
+        break;
+    }
+
+    neo4j_value_t *fields = NULL;
+    if (nalloc > 0)
+    {
+        fields = neo4j_mpool_calloc(pool, nalloc, sizeof(neo4j_value_t));
         if (fields == NULL)
         {
             return -1;
@@ -815,23 +869,19 @@ int struct_deserialize(uint16_t nfields, neo4j_iostream_t *stream,
     switch (signature)
     {
     case NEO4J_NODE_SIGNATURE:
-        if (!(nfields == 3 || nfields == 4) ||
-	    neo4j_type(fields[0]) != NEO4J_INT)
+    case NEO4J_UNBOUND_REL_SIGNATURE:
+        if (neo4j_type(fields[0]) != NEO4J_INT ||
+                (nfields == 4 && neo4j_type(fields[3]) != NEO4J_STRING))
         {
             errno = EPROTO;
             return -1;
         }
-	// update to v5.0 node if nec
-	if (nfields == 3) { // pre v5.0 node
-	    nfields = 4;
-	    // add string version of integer id as element id 
-	    char *eid;
-	    if (asprintf(&eid, "%lld", neo4j_int_value(fields[0])) < 0) { return -1; }
-	    fields[3] = neo4j_elementid( eid );
-
-	}
-        else { // v5.0 node
-            fields[3] = neo4j_string_to_elementid(fields[3]);
+        // a pre-5.0 server sends no element id: derive it from the integer id
+        fields[3] = (nfields == 3) ? int_elementid(pool, fields[0]) :
+                neo4j_string_to_elementid(fields[3]);
+        if (neo4j_is_null(fields[3]))
+        {
+            return -1; // the element id allocation failed (errno set)
         }
         fields[0] = neo4j_identity(neo4j_int_value(fields[0]));
         if (neo4j_is_null(fields[0]))
@@ -839,80 +889,40 @@ int struct_deserialize(uint16_t nfields, neo4j_iostream_t *stream,
             errno = EPROTO;
             return -1;
         }
-        v = neo4j_node(fields);
+        v = (signature == NEO4J_NODE_SIGNATURE) ? neo4j_node(fields) :
+                neo4j_unbound_relationship(fields);
         break;
     case NEO4J_REL_SIGNATURE:
-        if (!(nfields == 5 || nfields == 8) ||
-                neo4j_type(fields[0]) != NEO4J_INT ||
+        if (neo4j_type(fields[0]) != NEO4J_INT ||
                 neo4j_type(fields[1]) != NEO4J_INT ||
-                neo4j_type(fields[2]) != NEO4J_INT)
+                neo4j_type(fields[2]) != NEO4J_INT ||
+                (nfields == 8 && (neo4j_type(fields[5]) != NEO4J_STRING ||
+                                  neo4j_type(fields[6]) != NEO4J_STRING ||
+                                  neo4j_type(fields[7]) != NEO4J_STRING)))
         {
             errno = EPROTO;
             return -1;
         }
-	// update to v5.0 relationship if nec
-	if (nfields == 5) {
-	    nfields = 8;
-	    char *eid, *sneid, *eneid;
-	    if (asprintf(&eid, "%lld", neo4j_int_value(fields[0])) < 0) { return -1; }
-	    fields[5] = neo4j_elementid( eid );
-	    if (asprintf(&sneid, "%lld", neo4j_int_value(fields[1])) < 0) { return -1; }
-	    fields[6] = neo4j_elementid( sneid );
-	    if (asprintf(&eneid, "%lld", neo4j_int_value(fields[2])) < 0) { return -1; }
-	    fields[7] = neo4j_elementid( eneid );
-
-	}
-        else { // v5.0 relationship
-            fields[5] = neo4j_string_to_elementid(fields[5]);
-            fields[6] = neo4j_string_to_elementid(fields[6]);
-            fields[7] = neo4j_string_to_elementid(fields[7]);
-        }
-        fields[0] = neo4j_identity(neo4j_int_value(fields[0]));
-        fields[1] = neo4j_identity(neo4j_int_value(fields[1]));
-        fields[2] = neo4j_identity(neo4j_int_value(fields[2]));
-        if (neo4j_is_null(fields[0]) ||
-                neo4j_is_null(fields[1]) ||
-                neo4j_is_null(fields[2]))
+        for (unsigned i = 0; i < 3; ++i)
         {
-            errno = EPROTO;
-            return -1;
+            // a pre-5.0 server sends no element ids: derive them from the integer ids
+            fields[5 + i] = (nfields == 5) ? int_elementid(pool, fields[i]) :
+                    neo4j_string_to_elementid(fields[5 + i]);
+            if (neo4j_is_null(fields[5 + i]))
+            {
+                return -1; // the element id allocation failed (errno set)
+            }
+            fields[i] = neo4j_identity(neo4j_int_value(fields[i]));
+            if (neo4j_is_null(fields[i]))
+            {
+                errno = EPROTO;
+                return -1;
+            }
         }
         v = neo4j_relationship(fields);
         break;
     case NEO4J_PATH_SIGNATURE:
-        if (nfields != 3)
-        {
-            errno = EPROTO;
-            return -1;
-        }
         v = neo4j_path(fields);
-        break;
-    case NEO4J_UNBOUND_REL_SIGNATURE:
-        if (!(nfields == 3 || nfields == 4) ||
-	    neo4j_type(fields[0]) != NEO4J_INT)
-        {
-            errno = EPROTO;
-            return -1;
-        }
-	// update to v5.0 unbd relationship if nec
-	if (nfields == 3) { // pre v5.0 node
-	    nfields = 4;
-	    // add string version of integer id as element id 
-	    char *eid;
-	    if (asprintf(&eid, "%lld", neo4j_int_value(fields[0])) < 0) { return -1; }
-	    fields[3] = neo4j_elementid( eid );
-
-	}
-        else { // v5.0 node
-            fields[3] = neo4j_string_to_elementid(fields[3]);
-        }
-        fields[0] = neo4j_identity(neo4j_int_value(fields[0]));
-        if (neo4j_is_null(fields[0]))
-        {
-            errno = EPROTO;
-            return -1;
-        }
-        v = neo4j_unbound_relationship(fields);
         break;
     default:
         v = neo4j_struct(signature, fields, nfields);
