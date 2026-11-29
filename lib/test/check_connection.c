@@ -652,6 +652,49 @@ START_TEST (test_queued_requests_keep_own_args)
 END_TEST
 
 
+// A non-blocking pump must send requests queued since the last pump even when no reply is readable yet;
+// otherwise a pipelined burst is serialised behind the first reply.
+START_TEST (test_progress_sends_requests_queued_after_first_poll)
+{
+    uint32_t version = htonl(4);
+    rb_append(in_rb, &version, sizeof(version));
+    queue_message(server_ios, NEO4J_SUCCESS_MESSAGE, &empty_map, 1); // INIT
+    neo4j_connection_t *connection = neo4j_connect(
+            "neo4j://localhost:7687", config, 0);
+    ck_assert_ptr_ne(connection, NULL);
+
+    struct received_response resp1 = { 1, NULL };
+    struct received_response resp2 = { 1, NULL };
+    ck_assert_int_eq(neo4j_session_run(connection, &mpool, "RETURN 1", neo4j_null, neo4j_null,
+            response_recv_callback, &resp1), 0);
+    ck_assert_int_eq(neo4j_session_progress(connection, &(resp1.condition)), 0);
+    ck_assert_int_eq(resp1.condition, 1); // nothing readable yet
+
+    ck_assert_int_eq(neo4j_session_run(connection, &mpool, "RETURN 2", neo4j_null, neo4j_null,
+            response_recv_callback, &resp2), 0);
+    ck_assert_int_eq(neo4j_session_progress(connection, &(resp1.condition)), 0);
+    ck_assert_int_eq(connection->inflight_requests, 2);
+
+    rb_discard(out_rb, 20); // HELLO + versions
+    const neo4j_value_t *argv;
+    uint16_t argc;
+    char buf[16];
+    ck_assert(recv_message(server_ios, &mpool, &argv, &argc) == NEO4J_INIT_MESSAGE);
+    ck_assert(recv_message(server_ios, &mpool, &argv, &argc) == NEO4J_RUN_MESSAGE);
+    ck_assert_str_eq(neo4j_string_value(argv[0], buf, sizeof(buf)), "RETURN 1");
+    ck_assert(recv_message(server_ios, &mpool, &argv, &argc) == NEO4J_RUN_MESSAGE);
+    ck_assert_str_eq(neo4j_string_value(argv[0], buf, sizeof(buf)), "RETURN 2");
+
+    queue_message(server_ios, NEO4J_SUCCESS_MESSAGE, NULL, 0);
+    queue_message(server_ios, NEO4J_SUCCESS_MESSAGE, NULL, 0);
+    ck_assert_int_eq(neo4j_session_sync(connection, NULL), 0);
+    ck_assert(resp1.type == NEO4J_SUCCESS_MESSAGE);
+    ck_assert(resp2.type == NEO4J_SUCCESS_MESSAGE);
+    neo4j_close(connection);
+}
+END_TEST
+
+
 START_TEST (test_sends_reset_on_reset)
 {
     uint32_t version = htonl(4);
@@ -960,6 +1003,7 @@ TCase* connection_tcase(void)
     tcase_add_test(tc, test_awaits_inflight_requests_on_close);
     tcase_add_test(tc, test_pump_error_latches_failed);
     tcase_add_test(tc, test_queued_requests_keep_own_args);
+    tcase_add_test(tc, test_progress_sends_requests_queued_after_first_poll);
     tcase_add_test(tc, test_sends_reset_on_reset);
     tcase_add_test(tc, test_drains_outstanding_requests_on_reset);
     tcase_add_test(tc, test_awaits_inflight_requests_on_reset);

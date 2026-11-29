@@ -36,6 +36,7 @@ static ssize_t memios_writev(neo4j_iostream_t *stream,
         const struct iovec *iov, unsigned int iovcnt);
 static int memios_flush(neo4j_iostream_t *stream);
 static int memios_close(neo4j_iostream_t *stream);
+static int memios_poll_readable(neo4j_iostream_t *stream, int timeout_ms);
 
 
 neo4j_iostream_t *neo4j_memiostream(ring_buffer_t *inbuffer,
@@ -58,6 +59,7 @@ neo4j_iostream_t *neo4j_memiostream(ring_buffer_t *inbuffer,
     ios->iostream.writev = memios_writev;
     ios->iostream.flush = memios_flush;
     ios->iostream.close = memios_close;
+    ios->iostream.poll_readable = memios_poll_readable;
     return (neo4j_iostream_t *)ios;
 }
 
@@ -117,6 +119,20 @@ ssize_t memios_writev(neo4j_iostream_t *stream,
 int memios_flush(neo4j_iostream_t *stream)
 {
     return 0;
+}
+
+
+// Readable when the input buffer holds any byte (the timeout is ignored: an empty buffer never fills while
+// the test is blocked in the library).
+int memios_poll_readable(neo4j_iostream_t *stream, int timeout_ms)
+{
+    struct memiostream *ios = (struct memiostream *)stream;
+    if (ios->inbuffer == NULL)
+    {
+        errno = EPIPE;
+        return -1;
+    }
+    return rb_used(ios->inbuffer) > 0;
 }
 
 

@@ -1001,7 +1001,18 @@ int session_pump(neo4j_connection_t *connection,
             connection->failed = true;
             goto cleanup;
         }
-        if (result == 1 || result == 3)
+        if (result == 3)
+        {
+            // Nothing readable yet: still send what was queued since the last pump, so a pipelined burst
+            // is not serialised behind the first reply.
+            if (send_requests(connection))
+            {
+                connection->failed = true;
+                goto cleanup;
+            }
+            break;
+        }
+        if (result == 1)
         {
             break;
         }
