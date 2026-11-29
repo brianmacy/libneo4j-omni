@@ -17,10 +17,12 @@
 #include "../../config.h"
 #include "../src/chunking_iostream.h"
 #include "../src/iostream.h"
+#include "../src/messages.h"
 #include "../src/util.h"
 #include "memiostream.h"
 #include <check.h>
 #include <errno.h>
+#include <string.h>
 #include <unistd.h>
 
 
@@ -788,11 +790,42 @@ START_TEST (writev_multiple_mixed_chunks)
 END_TEST
 
 
+static ssize_t failing_writev(struct neo4j_iostream *self, const struct iovec *iov, unsigned int iovcnt)
+{
+    errno = EPIPE;
+    return -1;
+}
+
+
+static int ok_flush(struct neo4j_iostream *self)
+{
+    return 0;
+}
+
+
+// #5: a message smaller than the send buffer is written only by the chunking close; a failed write there must
+// fail neo4j_message_send, not be reported as sent.
+START_TEST (message_send_reports_failed_final_write)
+{
+    struct neo4j_iostream failing;
+    memset(&failing, 0, sizeof(failing));
+    failing.writev = failing_writev;
+    failing.flush = ok_flush;
+    uint8_t buffer[1024];
+    neo4j_value_t argv[1] = { neo4j_string("RETURN 1") };
+    errno = 0;
+    ck_assert_int_eq(neo4j_message_send(&failing, NEO4J_RUN_MESSAGE, argv, 1, buffer, sizeof(buffer), 1024), -1);
+    ck_assert_int_eq(errno, EPIPE);
+}
+END_TEST
+
+
 TCase* chunking_iostream_tcase(void)
 {
     TCase *tc = tcase_create("chunking_iostream");
     tcase_add_checked_fixture(tc, setup, teardown);
     tcase_add_test(tc, receive_single_chunk);
+    tcase_add_test(tc, message_send_reports_failed_final_write);
     tcase_add_test(tc, receive_partial_chunk);
     tcase_add_test(tc, receive_multiple_chunks);
     tcase_add_test(tc, receive_multiple_chunks_in_multiple_vectors);

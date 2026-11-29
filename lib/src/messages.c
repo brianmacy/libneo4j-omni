@@ -139,7 +139,11 @@ int neo4j_message_send(neo4j_iostream_t *ios, neo4j_message_type_t type,
         return -1;
     }
 
-    neo4j_ios_close(cios);
+    // For a message smaller than the buffer, close writes the whole message (tail + end marker) and flushes.
+    if (neo4j_ios_close(cios))
+    {
+        return -1;
+    }
     return 0;
 }
 
