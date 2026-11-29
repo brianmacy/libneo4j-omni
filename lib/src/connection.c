@@ -707,6 +707,7 @@ int neo4j_reset(neo4j_connection_t *connection)
     }
 
     neo4j_log_trace(connection->logger, "sent RESET in %p", (void *)connection);
+    neo4j_atomic_bool_set(&(connection->poison_tx), true);
     // clear the failed flag if it came to us set,
     // since reset call to server succeeded
     
@@ -1594,6 +1595,9 @@ int ack_failure(neo4j_connection_t *connection)
     req->argc = 0;
     req->receive = ack_failure_callback;
     req->cdata = connection;
+    // The RESET rolls back any open transaction: from here a tx on this connection is defunct, so a later
+    // run_in_tx is refused instead of running as an autocommit statement.
+    neo4j_atomic_bool_set(&(connection->poison_tx), true);
 
     neo4j_log_trace(connection->logger, "enqu %s (%p) in %p",
             (connection->version < 3)? "ACK_FAILURE" : "RESET",

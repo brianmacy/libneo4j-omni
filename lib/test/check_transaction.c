@@ -362,10 +362,135 @@ START_TEST (test_begin_drained_without_reply_fails)
 }
 END_TEST
 
+static void queue_failure_code(const char *code)
+{
+    neo4j_map_entry_t fields[2] =
+        { neo4j_map_entry("code", neo4j_string(code)),
+          neo4j_map_entry("message", neo4j_string("Sample error")) };
+    neo4j_value_t argv[1] = { neo4j_map(fields, 2) };
+    queue_message(server_ios, NEO4J_FAILURE_MESSAGE, argv, 1);
+}
+
+
+static void queue_ignored(void)
+{
+    queue_message(server_ios, NEO4J_IGNORED_MESSAGE, NULL, 0);
+}
+
+
+static void queue_reset_success(void)
+{
+    neo4j_value_t empty_map = neo4j_map(NULL, 0);
+    queue_message(server_ios, NEO4J_SUCCESS_MESSAGE, &empty_map, 1);
+}
+
+
+// #2: a statement FAILURE makes the client send RESET, which rolls the server transaction back. The tx must then
+// be defunct, so a following run is refused instead of running as an autocommit statement.
+START_TEST (test_statement_failure_makes_tx_defunct)
+{
+    queue_begin_success(server_ios);
+    neo4j_transaction_t *tx = neo4j_begin_tx(connection, -1, NULL, "neo4j");
+    ck_assert_ptr_ne(tx, NULL);
+    ck_assert(neo4j_tx_is_open(tx));
+
+    queue_failure_code("Neo.ClientError.Statement.SyntaxError"); // RUN
+    queue_ignored();                                              // PULL
+    queue_reset_success();                                        // RESET (ack_failure)
+    neo4j_result_stream_t *results = neo4j_run_in_tx(tx, "RETRUN 1", neo4j_null);
+    ck_assert_ptr_ne(results, NULL);
+    ck_assert_int_eq(neo4j_check_failure(results), NEO4J_STATEMENT_EVALUATION_FAILED);
+    ck_assert(neo4j_tx_defunct(tx));
+
+    rb_clear(out_rb);
+    ck_assert_ptr_eq(neo4j_run_in_tx(tx, "CREATE (n)", neo4j_null), NULL);
+    ck_assert_int_eq(errno, NEO4J_TRANSACTION_DEFUNCT);
+    neo4j_close_results(results);
+    ck_assert(rb_is_empty(out_rb)); // nothing was sent for the refused run
+    neo4j_free_tx(tx);
+}
+END_TEST
+
+
+// #3: when an earlier pipelined statement failed, the server IGNOREs the COMMIT and the RESET rolls the transaction
+// back. neo4j_commit must fail, not return 0.
+START_TEST (test_commit_ignored_after_pipelined_failure_fails)
+{
+    queue_begin_success(server_ios);
+    neo4j_transaction_t *tx = neo4j_begin_tx(connection, -1, NULL, "neo4j");
+    ck_assert_ptr_ne(tx, NULL);
+
+    neo4j_result_stream_t *results = neo4j_run_in_tx_deferred(tx, "CREATE (n)", neo4j_null);
+    ck_assert_ptr_ne(results, NULL);
+    queue_failure_code("Neo.ClientError.Schema.ConstraintValidationFailed"); // RUN
+    queue_ignored();                                                         // PULL
+    queue_ignored();                                                         // COMMIT
+    queue_reset_success();                                                   // RESET (ack_failure)
+
+    ck_assert_int_eq(neo4j_commit(tx), -1);
+    ck_assert_int_ne(neo4j_tx_failure(tx), 0);
+    ck_assert(!neo4j_tx_is_open(tx));
+    ck_assert_int_eq(neo4j_check_failure(results), NEO4J_STATEMENT_EVALUATION_FAILED);
+    neo4j_close_results(results);
+    neo4j_free_tx(tx);
+}
+END_TEST
+
+
+// #3 (rollback): an IGNORED ROLLBACK after an earlier failure is a rollback (the RESET rolls back), so it succeeds.
+START_TEST (test_rollback_ignored_after_pipelined_failure_succeeds)
+{
+    queue_begin_success(server_ios);
+    neo4j_transaction_t *tx = neo4j_begin_tx(connection, -1, NULL, "neo4j");
+    ck_assert_ptr_ne(tx, NULL);
+
+    neo4j_result_stream_t *results = neo4j_run_in_tx_deferred(tx, "CREATE (n)", neo4j_null);
+    ck_assert_ptr_ne(results, NULL);
+    queue_failure_code("Neo.ClientError.Schema.ConstraintValidationFailed"); // RUN
+    queue_ignored();                                                         // PULL
+    queue_ignored();                                                         // ROLLBACK
+    queue_reset_success();                                                   // RESET (ack_failure)
+
+    ck_assert_int_eq(neo4j_rollback(tx), 0);
+    ck_assert(!neo4j_tx_is_open(tx));
+    neo4j_close_results(results);
+    neo4j_free_tx(tx);
+}
+END_TEST
+
+
+// #1: Neo4j 5.x reports a client-set tx_timeout as TransactionTimedOutClientConfiguration. The tx must be expired,
+// and run_in_tx must still return the stream so the caller can read the server's code (and close it).
+START_TEST (test_client_configured_timeout_expires_tx_and_keeps_stream)
+{
+    queue_begin_success(server_ios);
+    neo4j_transaction_t *tx = neo4j_begin_tx(connection, 1000, NULL, "neo4j");
+    ck_assert_ptr_ne(tx, NULL);
+
+    queue_failure_code("Neo.ClientError.Transaction.TransactionTimedOutClientConfiguration"); // RUN
+    queue_ignored();                                                                          // PULL
+    queue_reset_success();                                                                    // RESET
+    neo4j_result_stream_t *results = neo4j_run_in_tx(tx, "CALL apoc.util.sleep(5000)", neo4j_null);
+    ck_assert_ptr_ne(results, NULL);
+    ck_assert_str_eq(neo4j_error_code(results),
+            "Neo.ClientError.Transaction.TransactionTimedOutClientConfiguration");
+    ck_assert(tx->is_expired);
+    ck_assert(neo4j_tx_defunct(tx));
+    ck_assert_int_eq(neo4j_tx_failure(tx), NEO4J_TRANSACTION_FAILED);
+    neo4j_close_results(results);
+    neo4j_free_tx(tx);
+}
+END_TEST
+
+
 TCase* transaction_tcase(void) {
   TCase *tc = tcase_create("transaction");
   tcase_add_checked_fixture(tc, setup, teardown);
   tcase_add_test(tc, test_transaction);
   tcase_add_test(tc, test_begin_drained_without_reply_fails);
+  tcase_add_test(tc, test_statement_failure_makes_tx_defunct);
+  tcase_add_test(tc, test_commit_ignored_after_pipelined_failure_fails);
+  tcase_add_test(tc, test_rollback_ignored_after_pipelined_failure_succeeds);
+  tcase_add_test(tc, test_client_configured_timeout_expires_tx_and_keeps_stream);
   return tc;
 }

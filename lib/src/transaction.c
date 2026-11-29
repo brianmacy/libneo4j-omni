@@ -42,6 +42,7 @@
 neo4j_transaction_t *new_transaction(neo4j_config_t *config, neo4j_connection_t *connection, int timeout, const char *mode, const char *dbname);
 int begin_callback(void *cdata, neo4j_message_type_t type, const neo4j_value_t *argv, uint16_t argc);
 static int drained_callback(neo4j_transaction_t *tx);
+static bool is_tx_timeout_code(const char *code);
 int commit_callback(void *cdata, neo4j_message_type_t type, const neo4j_value_t *argv, uint16_t argc);
 int rollback_callback(void *cdata, neo4j_message_type_t type, const neo4j_value_t *argv, uint16_t argc);
 int tx_failure(neo4j_transaction_t *tx);
@@ -92,9 +93,18 @@ neo4j_transaction_t *neo4j_begin_tx(neo4j_connection_t *connection,
     return tx;
 }
 
+// Neo4j 4.x sends Neo.ClientError.Transaction.TransactionTimedOut; 5.x sends
+// Neo.ClientError.Transaction.TransactionTimedOutClientConfiguration for a client-set tx_timeout. Match the prefix.
+bool is_tx_timeout_code(const char *code)
+{
+  static const char prefix[] = "Neo.ClientError.Transaction.TransactionTimedOut";
+  return code != NULL && strncmp(code, prefix, sizeof(prefix) - 1) == 0;
+}
+
 static int drained_callback(neo4j_transaction_t *tx)
 {
   tx->failed = 1;
+  tx->is_open = 0;
   tx->failure = NEO4J_CONNECTION_CLOSED;
   neo4j_log_trace(tx->logger, "tx request drained without a reply");
   return 0;
@@ -163,11 +173,18 @@ int begin_callback(void *cdata, neo4j_message_type_t type, const neo4j_value_t *
 int tx_commit(neo4j_transaction_t *tx)
 {
     REQUIRE(tx != NULL, -1);
+    // The callback latches failed for a reply that is not SUCCESS but does not fail the pump (IGNORED, drained).
+    tx->failed = 0;
     if (neo4j_session_transact(tx->connection, "COMMIT", commit_callback, tx))
       {
         neo4j_log_error_errno(tx->logger, "tx commit failed");
         tx->failed = 1;
         tx->failure = errno;
+      }
+    else if (tx->failed)
+      {
+        errno = tx->failure;
+        neo4j_log_error_errno(tx->logger, "tx commit not acknowledged");
       }
     else
     {
@@ -214,7 +231,12 @@ int commit_callback(void *cdata, neo4j_message_type_t type, const neo4j_value_t 
   if ( MESSAGE_TYPE_IS(type,IGNORED) )
 #endif
     {
-      neo4j_log_trace(tx->logger, "tx commit ignored");
+      // An earlier request in this pipeline failed: the server ignored the COMMIT and the RESET that follows rolls
+      // the transaction back. That is a failed commit, never a success.
+      neo4j_log_error(tx->logger, "tx commit ignored (an earlier request failed)");
+      tx->failed = 1;
+      tx->is_open = 0;
+      tx->failure = NEO4J_TRANSACTION_FAILED;
       return 0;
     }
 
@@ -228,7 +250,7 @@ int commit_callback(void *cdata, neo4j_message_type_t type, const neo4j_value_t 
       snprintf(description, sizeof(description), "%s in %p (response to COMMIT)",
                neo4j_message_type_str(type), (void *)tx->connection);
       neo4j_log_error(tx->logger, "Unexpected %s", description);
-      tx->failed = -1;
+      tx->failed = 1;
       tx->failure = EPROTO;
       errno = tx->failure;
       return -1;
@@ -250,11 +272,17 @@ int commit_callback(void *cdata, neo4j_message_type_t type, const neo4j_value_t 
 int tx_rollback(neo4j_transaction_t *tx)
 {
   REQUIRE(tx != NULL, -1);
+  tx->failed = 0;
   if (neo4j_session_transact(tx->connection, "ROLLBACK", rollback_callback, tx))
     {
       neo4j_log_error_errno(tx->logger, "tx rollback failed");
       tx->failed = 1;
       tx->failure = errno;
+    }
+  else if (tx->failed)
+    {
+      // drained without a reply: the connection is gone, so the rollback is unconfirmed
+      errno = tx->failure;
     }
   else {
       tx->is_open = 0;
@@ -299,7 +327,10 @@ int rollback_callback(void *cdata, neo4j_message_type_t type, const neo4j_value_
   if ( MESSAGE_TYPE_IS(type,IGNORED) )
 #endif
     {
-      neo4j_log_trace(tx->logger, "tx rollback ignored");
+      // An earlier request in this pipeline failed; the RESET that follows rolls the transaction back, which is
+      // what was asked for.
+      neo4j_log_trace(tx->logger, "tx rollback ignored (an earlier request failed; RESET rolls back)");
+      tx->is_open = 0;
       return 0;
     }
 
@@ -365,14 +396,14 @@ neo4j_result_stream_t *tx_run(neo4j_transaction_t *tx,
     {
       return tx->results;
     }
-  if (neo4j_check_failure(tx->results) == NEO4J_STATEMENT_EVALUATION_FAILED)
+  if (neo4j_check_failure(tx->results) == NEO4J_STATEMENT_EVALUATION_FAILED &&
+      is_tx_timeout_code(neo4j_error_code(tx->results)))
     {
-      if (strcmp(neo4j_error_code(tx->results),
-                 "Neo.ClientError.Transaction.TransactionTimedOut") == 0) {
-        tx->failed = 1;
-        tx->is_expired = 1;
-        return NULL;
-      }
+      // Latch the expiry, but return the stream: the caller reads the server's code and message from it, and owns
+      // closing it.
+      tx->failed = 1;
+      tx->is_expired = 1;
+      tx->failure = NEO4J_TRANSACTION_FAILED;
     }
   return tx->results;
 }
@@ -392,8 +423,7 @@ bool tx_defunct(neo4j_transaction_t *tx)
 	tx->is_expired = 0;
     }
     else {
-	if (strcmp(neo4j_tx_failure_code(tx),
-		   "Neo.ClientError.Transaction.TransactionTimedOut") == 0)
+	if (is_tx_timeout_code(neo4j_tx_failure_code(tx)))
 	{
 	    tx->is_expired = 1;
 	}
