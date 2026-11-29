@@ -29,4 +29,9 @@ static inline neo4j_iostream_t *neo4j_loopback_iostream(ring_buffer_t *buffer)
     return neo4j_memiostream(buffer, buffer);
 }
 
+/**
+ * Make every later write/writev/flush on the stream fail with EPIPE (reads still work).
+ */
+void neo4j_memiostream_break_writes(neo4j_iostream_t *stream);
+
 #endif/*MEMIOSTREAM_H*/

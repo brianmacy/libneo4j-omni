@@ -968,6 +968,9 @@ int pull_all_callback(void *cdata, neo4j_message_type_t type,
         if (append_result(results, argv, argc))
         {
             neo4j_log_trace_errno(results->logger, "append_result failed");
+            // returning -1 pops the PULL request, so this callback will not run again for it
+            --(results->refcount);
+            results->streaming = false;
             set_failure(results, errno);
             return -1;
         }

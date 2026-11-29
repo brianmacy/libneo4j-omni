@@ -134,3 +134,10 @@ int memios_close(neo4j_iostream_t *stream)
     free(ios);
     return 0;
 }
+
+
+void neo4j_memiostream_break_writes(neo4j_iostream_t *stream)
+{
+    struct memiostream *ios = (struct memiostream *)stream; // iostream is the first member
+    ios->outbuffer = NULL;
+}

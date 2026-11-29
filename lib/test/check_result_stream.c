@@ -288,6 +288,42 @@ START_TEST (test_run_returns_results_and_completes)
 END_TEST
 
 
+// #8: when sending RESET fails, queued requests whose cdata is this result stream must still be drained (their
+// callbacks run), or closing the stream trips the refcount assert / frees memory the queue still points at.
+START_TEST (test_reset_send_failure_drains_queued_requests)
+{
+    neo4j_result_stream_t *results = neo4j_run(connection, "RETURN 1", neo4j_map(NULL, 0));
+    ck_assert_ptr_ne(results, NULL);
+    ck_assert(rb_is_empty(out_rb)); // queued, not sent
+
+    neo4j_memiostream_break_writes(client_ios);
+    ck_assert_int_eq(neo4j_reset(connection), -1);
+
+    ck_assert_ptr_eq(neo4j_fetch_next(results), NULL);
+    ck_assert_int_ne(neo4j_check_failure(results), 0);
+    neo4j_close_results(results);
+}
+END_TEST
+
+
+// #8: a RECORD that fails to append ends the PULL (its request is popped), so the stream's refcount for it must
+// be released or closing the stream trips the refcount assert.
+START_TEST (test_malformed_record_releases_refcount)
+{
+    neo4j_result_stream_t *results = neo4j_run(connection, "RETURN 1", neo4j_map(NULL, 0));
+    ck_assert_ptr_ne(results, NULL);
+
+    queue_run_success(server_ios); // RUN
+    neo4j_value_t bad[1] = { neo4j_int(1) }; // a RECORD's field must be a list
+    queue_message(server_ios, NEO4J_RECORD_MESSAGE, bad, 1);
+
+    ck_assert_ptr_eq(neo4j_fetch_next(results), NULL);
+    ck_assert_int_ne(neo4j_check_failure(results), 0);
+    neo4j_close_results(results);
+}
+END_TEST
+
+
 START_TEST (test_run_can_close_immediately_after_fetch)
 {
     neo4j_result_stream_t *results = neo4j_run(connection, "RETURN 1", neo4j_map(NULL, 0));
@@ -803,6 +839,8 @@ TCase* result_stream_tcase(void)
     tcase_add_checked_fixture(tc, setup, teardown);
     tcase_add_test(tc, test_run_returns_results_and_completes);
     tcase_add_test(tc, test_run_can_close_immediately_after_fetch);
+    tcase_add_test(tc, test_reset_send_failure_drains_queued_requests);
+    tcase_add_test(tc, test_malformed_record_releases_refcount);
     tcase_add_test(tc, test_run_returns_fieldnames);
     tcase_add_test(tc, test_run_returns_profile);
     tcase_add_test(tc, test_run_returns_plan);

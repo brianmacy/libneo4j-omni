@@ -64,6 +64,7 @@ static bool interrupted(neo4j_connection_t *connection);
 static int session_reset(neo4j_connection_t *connection);
 
 static int send_requests(neo4j_connection_t *connection);
+static void abort_jobs(neo4j_connection_t *connection);
 static int session_pump(neo4j_connection_t *connection,
         const unsigned int *condition, bool nonblocking);
 static int receive_responses(neo4j_connection_t *connection,
@@ -687,7 +688,18 @@ int neo4j_reset(neo4j_connection_t *connection)
     // Immediately send RESET request onto the connection
     if (neo4j_connection_send(connection, NEO4J_RESET_MESSAGE, NULL, 0))
     {
+        int errsv = errno;
         connection->failed = true;
+        // Queued and in-flight requests still point at their result streams: run their callbacks now (as
+        // session_reset does) so the streams see the failure and release their references. If another thread is
+        // processing, its pump fails on the broken stream and drains instead.
+        if (!neo4j_atomic_bool_set(&(connection->processing), true))
+        {
+            abort_jobs(connection);
+            drain_queued_requests(connection);
+            neo4j_atomic_bool_set(&(connection->processing), false);
+        }
+        errno = errsv;
 	neo4j_log_trace(connection->logger,
 			"Connection failed in neo4j_connection_send() (reset) on %p",
 			(void *)connection);
@@ -724,6 +736,19 @@ bool interrupted(neo4j_connection_t *connection)
 }
 
 
+void abort_jobs(neo4j_connection_t *connection)
+{
+    for (neo4j_job_t *job = connection->jobs; job != NULL;)
+    {
+        neo4j_job_abort(job, NEO4J_SESSION_RESET);
+        neo4j_job_t *next = job->next;
+        job->next = NULL;
+        job = next;
+    }
+    connection->jobs = NULL;
+}
+
+
 int session_reset(neo4j_connection_t *connection)
 {
     assert(connection != NULL);
@@ -736,13 +761,7 @@ int session_reset(neo4j_connection_t *connection)
 
     // notify all jobs first, so that they can handle received
     // responses appropriately
-    for (neo4j_job_t *job = connection->jobs; job != NULL;)
-    {
-        neo4j_job_abort(job, NEO4J_SESSION_RESET);
-        neo4j_job_t *next = job->next;
-        job->next = NULL;
-        job = next;
-    }
+    abort_jobs(connection);
     connection->jobs = NULL;
 
     // process any already inflight requests
