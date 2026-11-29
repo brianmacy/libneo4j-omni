@@ -599,6 +599,59 @@ START_TEST (test_awaits_inflight_requests_on_close)
 END_TEST
 
 
+// Requests queued before a flush are serialized later: each must carry its own args, not a shared scratch
+// array overwritten by the next queued call.
+START_TEST (test_queued_requests_keep_own_args)
+{
+    uint32_t version = htonl(4);
+    rb_append(in_rb, &version, sizeof(version));
+    queue_message(server_ios, NEO4J_SUCCESS_MESSAGE, &empty_map, 1); // INIT
+    neo4j_connection_t *connection = neo4j_connect(
+            "neo4j://localhost:7687", config, 0);
+    ck_assert_ptr_ne(connection, NULL);
+    ck_assert_int_ge(connection->version, 4);
+
+    neo4j_map_entry_t shared[1];
+    struct received_response resp[4] = { { 1, NULL }, { 1, NULL }, { 1, NULL }, { 1, NULL } };
+    shared[0] = neo4j_map_entry("db", neo4j_string("first"));
+    ck_assert_int_eq(neo4j_session_run(connection, &mpool, "RETURN 1", neo4j_null,
+            neo4j_map(shared, 1), response_recv_callback, &resp[0]), 0);
+    ck_assert_int_eq(neo4j_session_pull_all(connection, 5, -1, &mpool,
+            response_recv_callback, &resp[1]), 0);
+    shared[0] = neo4j_map_entry("db", neo4j_string("second"));
+    ck_assert_int_eq(neo4j_session_run(connection, &mpool, "RETURN 2", neo4j_null,
+            neo4j_map(shared, 1), response_recv_callback, &resp[2]), 0);
+    ck_assert_int_eq(neo4j_session_pull_all(connection, 7, 3, &mpool,
+            response_recv_callback, &resp[3]), 0);
+
+    for (int i = 0; i < 4; ++i)
+    {
+        queue_message(server_ios, NEO4J_SUCCESS_MESSAGE, NULL, 0);
+    }
+    ck_assert_int_eq(neo4j_session_sync(connection, NULL), 0);
+
+    rb_discard(out_rb, 20); // HELLO + versions
+    const neo4j_value_t *argv;
+    uint16_t argc;
+    char buf[64];
+    ck_assert(recv_message(server_ios, &mpool, &argv, &argc) == NEO4J_INIT_MESSAGE);
+    const char *expect_db[2] = { "first", "second" };
+    const long long expect_n[2] = { 5, 7 }, expect_qid[2] = { -1, 3 };
+    for (int i = 0; i < 2; ++i)
+    {
+        ck_assert(recv_message(server_ios, &mpool, &argv, &argc) == NEO4J_RUN_MESSAGE);
+        ck_assert_int_eq(argc, 3);
+        ck_assert_str_eq(neo4j_string_value(neo4j_map_get(argv[2], "db"), buf, sizeof(buf)), expect_db[i]);
+        ck_assert(recv_message(server_ios, &mpool, &argv, &argc) == NEO4J_PULL_ALL_MESSAGE);
+        ck_assert_int_eq(argc, 1);
+        ck_assert_int_eq(neo4j_int_value(neo4j_map_get(argv[0], "n")), expect_n[i]);
+        ck_assert_int_eq(neo4j_int_value(neo4j_map_get(argv[0], "qid")), expect_qid[i]);
+    }
+    neo4j_close(connection);
+}
+END_TEST
+
+
 START_TEST (test_sends_reset_on_reset)
 {
     uint32_t version = htonl(4);
@@ -906,6 +959,7 @@ TCase* connection_tcase(void)
     tcase_add_test(tc, test_drains_outstanding_requests_on_close);
     tcase_add_test(tc, test_awaits_inflight_requests_on_close);
     tcase_add_test(tc, test_pump_error_latches_failed);
+    tcase_add_test(tc, test_queued_requests_keep_own_args);
     tcase_add_test(tc, test_sends_reset_on_reset);
     tcase_add_test(tc, test_drains_outstanding_requests_on_reset);
     tcase_add_test(tc, test_awaits_inflight_requests_on_reset);

@@ -279,6 +279,7 @@ static void set_failure(run_result_stream_t *results, int error);
 int neo4j_set_extra(neo4j_value_t map)
 {
   REQUIRE(neo4j_type(map) == NEO4J_MAP || neo4j_is_null(map), -1);
+  REQUIRE(neo4j_map_size(map) <= NUM_XTRA_MAP_ENTS, -1);
   unsigned int i;
   const struct neo4j_map *p = (const struct neo4j_map *)&map;
   for (i=0;i<neo4j_map_size(map);i++)

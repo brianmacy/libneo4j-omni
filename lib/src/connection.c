@@ -86,7 +86,42 @@ static int hello(neo4j_connection_t *connection) __attribute__((unused));
 #endif
 static int goodbye(neo4j_connection_t *connection);
 
-thread_local static neo4j_map_entry_t xtra[2];
+// Copy a map's entry array into the request's pool. A queued request is serialized later (when the queue is
+// flushed), so it must not point at caller- or thread-shared entry storage that the next queued call reuses.
+// Entry values (strings) are not copied: they follow the caller's lifetime contract, as the statement does.
+static int copy_map_entries(neo4j_mpool_t *mpool, neo4j_value_t *map)
+{
+    unsigned int size = neo4j_map_size(*map);
+    if (size == 0)
+    {
+        return 0;
+    }
+    neo4j_map_entry_t *ents = neo4j_mpool_calloc(mpool, size, sizeof(neo4j_map_entry_t));
+    if (ents == NULL)
+    {
+        return -1;
+    }
+    for (unsigned int i = 0; i < size; ++i)
+    {
+        ents[i] = *neo4j_map_getentry(*map, i);
+    }
+    *map = neo4j_map(ents, size);
+    return 0;
+}
+
+// PULL/DISCARD {n, qid} entries, allocated from the request's pool (see copy_map_entries).
+static int n_qid_map(neo4j_mpool_t *mpool, int n, int qid, neo4j_value_t *map)
+{
+    neo4j_map_entry_t *ents = neo4j_mpool_calloc(mpool, 2, sizeof(neo4j_map_entry_t));
+    if (ents == NULL)
+    {
+        return -1;
+    }
+    ents[0] = neo4j_map_entry("n", neo4j_int(n));
+    ents[1] = neo4j_map_entry("qid", neo4j_int(qid));
+    *map = neo4j_map(ents, 2);
+    return 0;
+}
 
 struct neo4j_connection_factory neo4j_std_connection_factory =
 {
@@ -1663,6 +1698,10 @@ int neo4j_session_run(neo4j_connection_t *connection, neo4j_mpool_t *mpool,
     }
 
     int err = -1;
+    if (!neo4j_is_null(extra) && copy_map_entries(mpool, &extra))
+    {
+        goto cleanup;
+    }
     struct neo4j_request *req = new_request(connection);
     if (req == NULL)
     {
@@ -1718,6 +1757,11 @@ int neo4j_session_pull_all(neo4j_connection_t *connection, int n, int qid,
     }
 
     int err = -1;
+    neo4j_value_t n_qid = neo4j_null;
+    if (connection->version >= 4 && n_qid_map(mpool, n, qid, &n_qid))
+    {
+        goto cleanup;
+    }
     struct neo4j_request *req = new_request(connection);
     if (req == NULL)
     {
@@ -1732,9 +1776,7 @@ int neo4j_session_pull_all(neo4j_connection_t *connection, int n, int qid,
       }
     else
       {
-        xtra[0] = neo4j_map_entry("n",neo4j_int( n));
-        xtra[1] = neo4j_map_entry("qid",neo4j_int( qid));
-        req->_argv[0] = neo4j_map(xtra, 2);
+        req->_argv[0] = n_qid;
         req->argv = req->_argv;
         req->argc = 1;
       }
@@ -1775,6 +1817,11 @@ int neo4j_session_discard_all(neo4j_connection_t *connection, int n, int qid,
     }
 
     int err = -1;
+    neo4j_value_t n_qid = neo4j_null;
+    if (connection->version >= 4 && n_qid_map(mpool, n, qid, &n_qid))
+    {
+        goto cleanup;
+    }
     struct neo4j_request *req = new_request(connection);
     if (req == NULL)
     {
@@ -1789,9 +1836,7 @@ int neo4j_session_discard_all(neo4j_connection_t *connection, int n, int qid,
       }
     else
       {
-        xtra[0] = neo4j_map_entry("n",neo4j_int(n));
-        xtra[1] = neo4j_map_entry("qid",neo4j_int(qid));
-        req->_argv[0] = neo4j_map(xtra, 2);
+        req->_argv[0] = n_qid;
         req->argv = req->_argv;
         req->argc = 1;
       }
