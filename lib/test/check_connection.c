@@ -535,6 +535,32 @@ START_TEST (test_drains_outstanding_requests_on_close)
 END_TEST
 
 
+// #4: a read or send error inside session_pump drains the queue; the connection must then be latched failed, so
+// a later RESET cannot read a stale reply as its own and the connection is not reused.
+START_TEST (test_pump_error_latches_failed)
+{
+    uint32_t version = htonl(4);
+    rb_append(in_rb, &version, sizeof(version));
+    queue_message(server_ios, NEO4J_SUCCESS_MESSAGE, &empty_map, 1); // INIT
+    neo4j_connection_t *connection = neo4j_connect(
+            "neo4j://localhost:7687", config, 0);
+    ck_assert_ptr_ne(connection, NULL);
+
+    struct received_response resp = { 1, NULL };
+    int result = neo4j_session_run(connection, &mpool, "RETURN 1", neo4j_null, neo4j_null,
+            response_recv_callback, &resp);
+    ck_assert_int_eq(result, 0);
+
+    // no reply queued: the read hits end of stream
+    ck_assert_int_eq(neo4j_session_sync(connection, &(resp.condition)), -1);
+    ck_assert(connection->failed);
+    ck_assert_int_eq(neo4j_reset(connection), -1);
+
+    neo4j_close(connection);
+}
+END_TEST
+
+
 START_TEST (test_awaits_inflight_requests_on_close)
 {
     uint32_t version = htonl(4);
@@ -874,6 +900,7 @@ TCase* connection_tcase(void)
     tcase_add_test(tc, test_fails_if_connection_closes);
     tcase_add_test(tc, test_drains_outstanding_requests_on_close);
     tcase_add_test(tc, test_awaits_inflight_requests_on_close);
+    tcase_add_test(tc, test_pump_error_latches_failed);
     tcase_add_test(tc, test_sends_reset_on_reset);
     tcase_add_test(tc, test_drains_outstanding_requests_on_reset);
     tcase_add_test(tc, test_awaits_inflight_requests_on_reset);

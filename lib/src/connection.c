@@ -922,6 +922,9 @@ int session_pump(neo4j_connection_t *connection,
                 nonblocking);
         if (result < 0)
         {
+            // The stream position is unknown after a read error: latch failed so no later request (a RESET
+            // included) reads a stale reply as its own.
+            connection->failed = true;
             goto cleanup;
         }
         if (result == 1 || result == 3)
@@ -944,6 +947,7 @@ int session_pump(neo4j_connection_t *connection,
 
         if (send_requests(connection))
         {
+            connection->failed = true;
             goto cleanup;
         }
     }
