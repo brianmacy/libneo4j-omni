@@ -348,9 +348,24 @@ START_TEST (test_transaction)
 }
 END_TEST
 
+// A BEGIN whose reply never arrives (the connection ends first) is drained from the request queue with a NULL
+// message type. The tx must report failure, never a successful open transaction, and must not crash.
+START_TEST (test_begin_drained_without_reply_fails)
+{
+    neo4j_transaction_t *tx = neo4j_begin_tx(connection, 10000, "w", "neo4j"); // no reply queued
+    if (tx != NULL)
+    {
+        ck_assert_int_ne(neo4j_tx_failure(tx), 0);
+        ck_assert(!neo4j_tx_is_open(tx));
+        neo4j_free_tx(tx);
+    }
+}
+END_TEST
+
 TCase* transaction_tcase(void) {
   TCase *tc = tcase_create("transaction");
   tcase_add_checked_fixture(tc, setup, teardown);
   tcase_add_test(tc, test_transaction);
+  tcase_add_test(tc, test_begin_drained_without_reply_fails);
   return tc;
 }

@@ -41,6 +41,7 @@
 
 neo4j_transaction_t *new_transaction(neo4j_config_t *config, neo4j_connection_t *connection, int timeout, const char *mode, const char *dbname);
 int begin_callback(void *cdata, neo4j_message_type_t type, const neo4j_value_t *argv, uint16_t argc);
+static int drained_callback(neo4j_transaction_t *tx);
 int commit_callback(void *cdata, neo4j_message_type_t type, const neo4j_value_t *argv, uint16_t argc);
 int rollback_callback(void *cdata, neo4j_message_type_t type, const neo4j_value_t *argv, uint16_t argc);
 int tx_failure(neo4j_transaction_t *tx);
@@ -91,12 +92,26 @@ neo4j_transaction_t *neo4j_begin_tx(neo4j_connection_t *connection,
     return tx;
 }
 
+static int drained_callback(neo4j_transaction_t *tx)
+{
+  tx->failed = 1;
+  tx->failure = NEO4J_CONNECTION_CLOSED;
+  neo4j_log_trace(tx->logger, "tx request drained without a reply");
+  return 0;
+}
+
 int begin_callback(void *cdata, neo4j_message_type_t type, const neo4j_value_t *argv, uint16_t argc)
 {
   assert(cdata != NULL);
-  assert(type != NULL);
   assert(argc == 0 || argv != NULL);
   neo4j_transaction_t *tx = (neo4j_transaction_t *) cdata;
+
+  if (type == NULL)
+    {
+      // Drained from the queue on close/reset: no reply arrived, so the outcome is unknown and must not read as
+      // success (drain_queued_requests passes a NULL type, as every other receive callback expects).
+      return drained_callback(tx);
+    }
 
 #ifndef NEOCLIENT_BUILD  
   if (type == NEO4J_FAILURE_MESSAGE)
@@ -169,6 +184,13 @@ int commit_callback(void *cdata, neo4j_message_type_t type, const neo4j_value_t 
   assert(cdata != NULL);
   assert(argc == 0 || argv != NULL);
   neo4j_transaction_t *tx = (neo4j_transaction_t *) cdata;
+
+  if (type == NULL)
+    {
+      // Drained from the queue on close/reset: no reply arrived, so the outcome is unknown and must not read as
+      // success (drain_queued_requests passes a NULL type, as every other receive callback expects).
+      return drained_callback(tx);
+    }
 
 #ifndef NEOCLIENT_BUILD  
   if (type == NEO4J_FAILURE_MESSAGE)
@@ -248,6 +270,13 @@ int rollback_callback(void *cdata, neo4j_message_type_t type, const neo4j_value_
   assert(cdata != NULL);
   assert(argc == 0 || argv != NULL);
   neo4j_transaction_t *tx = (neo4j_transaction_t *) cdata;
+
+  if (type == NULL)
+    {
+      // Drained from the queue on close/reset: no reply arrived, so the outcome is unknown and must not read as
+      // success (drain_queued_requests passes a NULL type, as every other receive callback expects).
+      return drained_callback(tx);
+    }
 #ifndef NEOCLIENT_BUILD  
   if (type == NEO4J_FAILURE_MESSAGE)
 #else
