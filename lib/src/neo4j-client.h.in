@@ -1671,6 +1671,73 @@ int neo4j_config_set_so_rcvbuf_size(neo4j_config_t *config, unsigned int size);
 unsigned int neo4j_config_get_so_rcvbuf_size(const neo4j_config_t *config);
 
 /**
+ * Set the TCP connect timeout.
+ *
+ * This is only applicable to the standard connection factory.
+ *
+ * @param [config] The neo4j client configuration to update.
+ * @param [timeout] The timeout in seconds, or 0 to wait for the system's own connect timeout.
+ * @return 0 on success, or -1 on error (errno will be set).
+ */
+int neo4j_config_set_connect_timeout(neo4j_config_t *config, time_t timeout);
+
+/**
+ * Get the TCP connect timeout.
+ *
+ * @param [config] The neo4j client configuration.
+ * @return The connect timeout in seconds (0 = none).
+ */
+time_t neo4j_config_get_connect_timeout(const neo4j_config_t *config);
+
+/**
+ * Set a socket read/write timeout (SO_RCVTIMEO / SO_SNDTIMEO).
+ *
+ * A read or write that makes no progress for this long fails with EAGAIN (or
+ * ETIMEDOUT on Windows), which fails the connection instead of blocking
+ * forever on a peer that went silent without closing. Pick a value longer
+ * than the slowest legitimate server reply. Only applicable to the standard
+ * connection factory.
+ *
+ * @param [config] The neo4j client configuration to update.
+ * @param [timeout_ms] The timeout in milliseconds, or 0 for none (the default).
+ * @return 0 on success, or -1 on error (errno will be set).
+ */
+int neo4j_config_set_io_timeout(neo4j_config_t *config, unsigned int timeout_ms);
+
+/**
+ * Get the socket read/write timeout.
+ *
+ * @param [config] The neo4j client configuration.
+ * @return The timeout in milliseconds (0 = none).
+ */
+unsigned int neo4j_config_get_io_timeout(const neo4j_config_t *config);
+
+/**
+ * Configure TCP keepalive (enabled by default, with the system's timings).
+ *
+ * Only applicable to the standard connection factory. A timing of 0 leaves
+ * the system default; timings the platform cannot set are ignored with a
+ * logged warning.
+ *
+ * @param [config] The neo4j client configuration to update.
+ * @param [enable] Whether to set SO_KEEPALIVE.
+ * @param [idle] Seconds of idleness before the first probe (TCP_KEEPIDLE).
+ * @param [interval] Seconds between probes (TCP_KEEPINTVL).
+ * @param [count] Unanswered probes before the connection fails (TCP_KEEPCNT).
+ * @return 0 on success, or -1 on error (errno will be set).
+ */
+int neo4j_config_set_tcp_keepalive(neo4j_config_t *config, bool enable,
+        unsigned int idle, unsigned int interval, unsigned int count);
+
+/**
+ * Get whether TCP keepalive is enabled.
+ *
+ * @param [config] The neo4j client configuration.
+ * @return Whether SO_KEEPALIVE is set on new connections.
+ */
+bool neo4j_config_get_tcp_keepalive(const neo4j_config_t *config);
+
+/**
  * Set a connection factory.
  *
  * @param [config] The neo4j client configuration to update.

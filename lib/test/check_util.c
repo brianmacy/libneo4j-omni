@@ -21,6 +21,10 @@
 #include "../src/network.h"
 #ifndef _WIN32
 #include <fcntl.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <stdio.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
@@ -234,6 +238,60 @@ END_TEST
 #endif
 
 
+#ifndef _WIN32
+// #14: keepalive, I/O timeout and connect timeout reach the socket. With connect_timeout set, the connect runs
+// non-blocking and the socket must come back blocking; a silent peer must fail a read with EAGAIN, not hang.
+START_TEST (test_tcp_socket_options_applied)
+{
+    int lfd = socket(AF_INET, SOCK_STREAM, 0);
+    ck_assert_int_ge(lfd, 0);
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    ck_assert_int_eq(bind(lfd, (struct sockaddr *)&addr, sizeof(addr)), 0);
+    ck_assert_int_eq(listen(lfd, 1), 0);
+    socklen_t alen = sizeof(addr);
+    ck_assert_int_eq(getsockname(lfd, (struct sockaddr *)&addr, &alen), 0);
+    char port[16];
+    snprintf(port, sizeof(port), "%u", (unsigned)ntohs(addr.sin_port));
+
+    neo4j_config_t *config = neo4j_new_config();
+    ck_assert(neo4j_config_get_tcp_keepalive(config));
+    ck_assert_int_eq(neo4j_config_set_connect_timeout(config, 5), 0);
+    ck_assert_int_eq(neo4j_config_set_io_timeout(config, 200), 0);
+    ck_assert_int_eq(neo4j_config_set_tcp_keepalive(config, true, 30, 5, 4), 0);
+
+    int fd = neo4j_connect_tcp_socket("127.0.0.1", port, config, NULL);
+    ck_assert_int_ge(fd, 0);
+    ck_assert(!(fcntl(fd, F_GETFL, 0) & O_NONBLOCK));
+
+    int v = 0;
+    socklen_t vlen = sizeof(v);
+    ck_assert_int_eq(getsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &v, &vlen), 0);
+    ck_assert_int_ne(v, 0);
+#ifdef TCP_KEEPIDLE
+    vlen = sizeof(v);
+    ck_assert_int_eq(getsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &v, &vlen), 0);
+    ck_assert_int_eq(v, 30);
+#endif
+#ifdef TCP_KEEPCNT
+    vlen = sizeof(v);
+    ck_assert_int_eq(getsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &v, &vlen), 0);
+    ck_assert_int_eq(v, 4);
+#endif
+    char b;
+    ck_assert_int_eq(read(fd, &b, 1), -1);
+    ck_assert(errno == EAGAIN || errno == EWOULDBLOCK);
+
+    close(fd);
+    close(lfd);
+    neo4j_config_free(config);
+}
+END_TEST
+#endif
+
+
 TCase* util_tcase(void)
 {
     TCase *tc = tcase_create("util");
@@ -246,6 +304,7 @@ TCase* util_tcase(void)
     tcase_add_test(tc, test_readv_all_reports_zero_on_first_failure);
 #ifndef _WIN32
     tcase_add_test(tc, test_update_socket_flags_masks);
+    tcase_add_test(tc, test_tcp_socket_options_applied);
 #endif
     return tc;
 }

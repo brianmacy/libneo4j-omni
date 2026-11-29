@@ -119,6 +119,7 @@ neo4j_config_t *neo4j_new_config(void)
             NEO4J_DEFAULT_SESSION_REQUEST_QUEUE_SIZE;
     config->max_pipelined_requests = NEO4J_DEFAULT_MAX_PIPELINED_REQUESTS;
     config->trust_known = true;
+    config->tcp_keepalive = true;
     config->render_inspect_rows = NEO4J_DEFAULT_RENDER_INSPECT_ROWS;
     config->results_table_colors = neo4j_results_table_no_colors;
     config->plan_table_colors = neo4j_plan_table_no_colors;
@@ -469,6 +470,66 @@ int neo4j_config_set_so_rcvbuf_size(neo4j_config_t *config, unsigned int size)
 unsigned int neo4j_config_get_so_rcvbuf_size(const neo4j_config_t *config)
 {
     return config->so_rcvbuf_size;
+}
+
+int neo4j_config_set_connect_timeout(neo4j_config_t *config, time_t timeout)
+{
+    REQUIRE(config != NULL, -1);
+    if (timeout < 0)
+    {
+        errno = ERANGE;
+        return -1;
+    }
+    config->connect_timeout = timeout;
+    return 0;
+}
+
+
+time_t neo4j_config_get_connect_timeout(const neo4j_config_t *config)
+{
+    return config->connect_timeout;
+}
+
+
+int neo4j_config_set_io_timeout(neo4j_config_t *config, unsigned int timeout_ms)
+{
+    REQUIRE(config != NULL, -1);
+    if (timeout_ms > INT_MAX)
+    {
+        errno = ERANGE;
+        return -1;
+    }
+    config->io_timeout_ms = timeout_ms;
+    return 0;
+}
+
+
+unsigned int neo4j_config_get_io_timeout(const neo4j_config_t *config)
+{
+    return config->io_timeout_ms;
+}
+
+
+int neo4j_config_set_tcp_keepalive(neo4j_config_t *config, bool enable,
+        unsigned int idle, unsigned int interval, unsigned int count)
+{
+    REQUIRE(config != NULL, -1);
+    if (idle > INT_MAX || interval > INT_MAX || count > INT_MAX)
+    {
+        errno = ERANGE;
+        return -1;
+    }
+    config->tcp_keepalive = enable;
+    config->tcp_keepalive_idle = idle;
+    config->tcp_keepalive_interval = interval;
+    config->tcp_keepalive_count = count;
+    return 0;
+}
+
+
+bool neo4j_config_get_tcp_keepalive(const neo4j_config_t *config)
+{
+    return config->tcp_keepalive;
 }
 
 

@@ -38,6 +38,11 @@ struct neo4j_config
     unsigned int so_rcvbuf_size;
     unsigned int so_sndbuf_size;
     time_t connect_timeout;
+    unsigned int io_timeout_ms;
+    bool tcp_keepalive;
+    unsigned int tcp_keepalive_idle;
+    unsigned int tcp_keepalive_interval;
+    unsigned int tcp_keepalive_count;
 
     size_t io_rcvbuf_size;
     size_t io_sndbuf_size;

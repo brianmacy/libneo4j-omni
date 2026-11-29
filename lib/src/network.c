@@ -26,6 +26,7 @@
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <sys/select.h>
@@ -44,6 +45,8 @@ static void init_getaddrinfo_hints(struct addrinfo *hints);
 static int unsupported_sock_error(int err);
 static void set_socket_options(int fd, const neo4j_config_t *config,
         neo4j_logger_t *logger);
+static void set_keepalive_timing(int fd, unsigned int idle,
+        unsigned int interval, unsigned int count, neo4j_logger_t *logger);
 static int connect_with_timeout(int fd, const struct sockaddr *address,
         socklen_t address_len, time_t timeout, neo4j_logger_t *logger);
 #ifdef _WIN32
@@ -208,6 +211,86 @@ void set_socket_options(int fd, const neo4j_config_t *config,
         {
             neo4j_log_warn_errno(logger, "setsockopt");
             // continue
+        }
+    }
+
+    if (config->tcp_keepalive)
+    {
+        option = 1;
+        if (setsockopt(NEO4J_SOCKOPT_FD(fd), SOL_SOCKET, SO_KEEPALIVE,
+                    NEO4J_SOCKOPT_VAL(&option), sizeof(int)))
+        {
+            neo4j_log_warn_errno(logger, "setsockopt(SO_KEEPALIVE)");
+        }
+        set_keepalive_timing(fd, config->tcp_keepalive_idle,
+                config->tcp_keepalive_interval, config->tcp_keepalive_count,
+                logger);
+    }
+
+    if (config->io_timeout_ms > 0)
+    {
+#ifdef _WIN32
+        DWORD tv = (DWORD)config->io_timeout_ms;
+#else
+        struct timeval tv;
+        tv.tv_sec = config->io_timeout_ms / 1000;
+        tv.tv_usec = (config->io_timeout_ms % 1000) * 1000;
+#endif
+        if (setsockopt(NEO4J_SOCKOPT_FD(fd), SOL_SOCKET, SO_RCVTIMEO,
+                    NEO4J_SOCKOPT_VAL(&tv), sizeof(tv)) ||
+            setsockopt(NEO4J_SOCKOPT_FD(fd), SOL_SOCKET, SO_SNDTIMEO,
+                    NEO4J_SOCKOPT_VAL(&tv), sizeof(tv)))
+        {
+            neo4j_log_warn_errno(logger, "setsockopt(SO_RCVTIMEO/SO_SNDTIMEO)");
+        }
+    }
+}
+
+
+void set_keepalive_timing(int fd, unsigned int idle, unsigned int interval,
+        unsigned int count, neo4j_logger_t *logger)
+{
+    int option;
+    if ((option = (int)idle) > 0)
+    {
+#if defined(TCP_KEEPIDLE)
+        if (setsockopt(NEO4J_SOCKOPT_FD(fd), IPPROTO_TCP, TCP_KEEPIDLE,
+                    NEO4J_SOCKOPT_VAL(&option), sizeof(int)))
+#elif defined(TCP_KEEPALIVE) && !defined(_WIN32)
+        // macOS spells the idle time TCP_KEEPALIVE
+        if (setsockopt(fd, IPPROTO_TCP, TCP_KEEPALIVE, &option, sizeof(int)))
+#else
+        errno = ENOTSUP;
+        if (1)
+#endif
+        {
+            neo4j_log_warn_errno(logger, "setsockopt(keepalive idle)");
+        }
+    }
+    if ((option = (int)interval) > 0)
+    {
+#if defined(TCP_KEEPINTVL)
+        if (setsockopt(NEO4J_SOCKOPT_FD(fd), IPPROTO_TCP, TCP_KEEPINTVL,
+                    NEO4J_SOCKOPT_VAL(&option), sizeof(int)))
+#else
+        errno = ENOTSUP;
+        if (1)
+#endif
+        {
+            neo4j_log_warn_errno(logger, "setsockopt(TCP_KEEPINTVL)");
+        }
+    }
+    if ((option = (int)count) > 0)
+    {
+#if defined(TCP_KEEPCNT)
+        if (setsockopt(NEO4J_SOCKOPT_FD(fd), IPPROTO_TCP, TCP_KEEPCNT,
+                    NEO4J_SOCKOPT_VAL(&option), sizeof(int)))
+#else
+        errno = ENOTSUP;
+        if (1)
+#endif
+        {
+            neo4j_log_warn_errno(logger, "setsockopt(TCP_KEEPCNT)");
         }
     }
 }
