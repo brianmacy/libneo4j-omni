@@ -86,6 +86,9 @@ struct neo4j_connection
     char *server_id;
     bool credentials_expired;
     bool failed;
+    // The byte stream is unusable (a transport error or a protocol desync). Unlike `failed`, which a server
+    // FAILURE sets and a RESET clears, this is never cleared: neo4j_reset refuses a broken connection.
+    bool broken;
     neo4j_atomic_bool poison_tx;
     neo4j_atomic_bool reset_requested;
 

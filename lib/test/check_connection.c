@@ -554,7 +554,12 @@ START_TEST (test_pump_error_latches_failed)
     // no reply queued: the read hits end of stream
     ck_assert_int_eq(neo4j_session_sync(connection, &(resp.condition)), -1);
     ck_assert(connection->failed);
+    // a RESET must not even be sent on a broken stream (its reply could be any earlier request's)
+    rb_clear(out_rb);
     ck_assert_int_eq(neo4j_reset(connection), -1);
+    ck_assert_int_eq(errno, NEO4J_SESSION_FAILED);
+    ck_assert(rb_is_empty(out_rb));
+    ck_assert(connection->failed);
 
     neo4j_close(connection);
 }

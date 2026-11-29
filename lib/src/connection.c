@@ -619,6 +619,11 @@ int neo4j_connection_send(neo4j_connection_t *connection,
     int res = neo4j_message_send(connection->iostream, type, argv, argc,
             connection->snd_buffer, config->snd_min_chunk_size,
             config->snd_max_chunk_size);
+    if (res)
+    {
+        connection->broken = true;
+        connection->failed = true;
+    }
     if (res && errno != NEO4J_CONNECTION_CLOSED)
     {
         char ebuf[256];
@@ -641,6 +646,11 @@ int neo4j_connection_recv(neo4j_connection_t *connection, neo4j_mpool_t *mpool,
     }
 
     int res = neo4j_message_recv(connection->iostream, mpool, type, argv, argc);
+    if (res)
+    {
+        connection->broken = true;
+        connection->failed = true;
+    }
     if (res && errno != NEO4J_CONNECTION_CLOSED)
     {
         char ebuf[256];
@@ -666,6 +676,14 @@ int neo4j_reset(neo4j_connection_t *connection)
     //    return -1;
     // }
     
+    // A RESET revives a server-side failure, never a broken stream: a reply read now could be any earlier
+    // request's, read as the RESET's.
+    if (connection->broken)
+    {
+        errno = NEO4J_SESSION_FAILED;
+        return -1;
+    }
+
     // Immediately send RESET request onto the connection
     if (neo4j_connection_send(connection, NEO4J_RESET_MESSAGE, NULL, 0))
     {
@@ -772,6 +790,7 @@ int session_reset(neo4j_connection_t *connection)
         err = -1;
         errsv = EPROTO;
         connection->failed = true;
+        connection->broken = true;
 	neo4j_log_trace(connection->logger,
 			"Connection failed with unexpected message on RESET (session_reset) on %p",
 			(void *)connection);
@@ -1095,6 +1114,7 @@ int receive_responses(neo4j_connection_t *connection, const unsigned int *condit
                     neo4j_message_type_str(type), (void *)connection);
             errno = EPROTO;
             connection->failed = true;
+            connection->broken = true;
 	    neo4j_log_trace(connection->logger,
 			    "Connection failed with unexpected message after failure (receive_responses) on %p",
 			    (void *)connection);
