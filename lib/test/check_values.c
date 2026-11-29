@@ -287,6 +287,10 @@ START_TEST (string_eq)
     ck_assert(!neo4j_eq(value, neo4j_string("the rum")));
     ck_assert(!neo4j_eq(value, neo4j_string("the rum journal")));
     ck_assert(!neo4j_eq(value, neo4j_string("the rum diary 2")));
+
+    // Bolt strings carry a length and may hold NUL: bytes after it still count
+    ck_assert(!neo4j_eq(neo4j_ustring("a\0b", 3), neo4j_ustring("a\0c", 3)));
+    ck_assert(neo4j_eq(neo4j_ustring("a\0b", 3), neo4j_ustring("a\0b", 3)));
 }
 END_TEST
 

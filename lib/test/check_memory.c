@@ -341,6 +341,36 @@ START_TEST (merge_with_empty_pool)
 END_TEST
 
 
+// A pool holding only debounce entries has no block yet (ptrs NULL). Merging it into a pool on a block
+// boundary used to walk that NULL block list, and would have dropped the first pool's blocks.
+START_TEST (merge_debounce_only_pool_at_block_boundary)
+{
+    for (unsigned int fill = 0; fill <= 1; ++fill)
+    {
+        for (int i = fill * (pool.block_size-1); i > 0; --i)
+        {
+            ck_assert_int_gt(neo4j_mpool_add(&pool, test_buffer_next()), 0);
+        }
+        ck_assert(pool.offset == pool.block_size);
+        ck_assert(pool.debounce_offset == 0);
+        size_t pdepth = neo4j_mpool_depth(pool);
+
+        neo4j_mpool_t pool2 = neo4j_mpool(pool.allocator, pool.block_size);
+        for (int i = 3; i > 0; --i)
+        {
+            ck_assert_int_gt(neo4j_mpool_add(&pool2, test_buffer_next()), 0);
+        }
+        ck_assert_ptr_eq(pool2.ptrs, NULL);
+
+        ck_assert_int_eq(neo4j_mpool_merge(&pool, &pool2), pdepth + 3);
+        ck_assert_int_eq(neo4j_mpool_depth(pool2), 0);
+        neo4j_mpool_drain(&pool); // every entry of both pools is released (teardown checks)
+        ck_assert_int_eq(neo4j_mpool_depth(pool), 0);
+    }
+}
+END_TEST
+
+
 START_TEST (merge_with_full_pool)
 {
     for (int i = 3*(pool.block_size-1); i > 0; --i)
@@ -628,6 +658,7 @@ TCase* memory_tcase(void)
     tcase_add_test(tc, fill_and_drain);
     tcase_add_test(tc, fill_and_partially_drain);
     tcase_add_test(tc, merge_with_empty_pool);
+    tcase_add_test(tc, merge_debounce_only_pool_at_block_boundary);
     tcase_add_test(tc, merge_with_full_pool);
     tcase_add_test(tc, merge_with_underfull_pool);
     tcase_add_test(tc, merge_with_underfull_below_offset_pool);

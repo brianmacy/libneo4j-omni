@@ -389,12 +389,16 @@ int concat_pools(neo4j_mpool_t *pool1, neo4j_mpool_t *pool2)
     assert(pool2->depth > 0);
     assert(pool1->block_size == pool2->block_size);
 
-    void **last_block = pool2->ptrs;
-    for (; *last_block != NULL; last_block = *last_block)
-        ;
-    *last_block = pool1->ptrs;
-    pool1->ptrs = pool2->ptrs;
-    pool1->offset = pool2->offset;
+    // pool2 may hold only debounce entries (no block yet): then pool1 keeps its blocks and offset
+    if (pool2->ptrs != NULL)
+    {
+        void **last_block = pool2->ptrs;
+        for (; *last_block != NULL; last_block = *last_block)
+            ;
+        *last_block = pool1->ptrs;
+        pool1->ptrs = pool2->ptrs;
+        pool1->offset = pool2->offset;
+    }
 
     if (pool2->debounce_offset > 0)
     {

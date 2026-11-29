@@ -560,7 +560,8 @@ bool string_eq(const neo4j_value_t *value, const neo4j_value_t *other)
     {
         return false;
     }
-    return strncmp(v->ustring, o->ustring, v->length) == 0;
+    // memcmp, not strncmp: a Bolt string may hold NUL, and strncmp stops there ("a\0b" == "a\0c")
+    return memcmp(v->ustring, o->ustring, v->length) == 0;
 }
 
 
