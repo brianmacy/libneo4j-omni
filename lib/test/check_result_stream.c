@@ -595,6 +595,27 @@ START_TEST (test_run_skips_results_after_connection_reset)
 END_TEST
 
 
+// The connection ends before RESET acks the statement's FAILURE: the stream keeps the server's failure (code,
+// message), not the transport error that came after it.
+START_TEST (test_failed_reset_ack_keeps_server_failure)
+{
+    queue_failure(server_ios); // RUN
+    queue_message(server_ios, NEO4J_IGNORED_MESSAGE, NULL, 0); // PULL_ALL; no RESET reply
+
+    neo4j_result_stream_t *results = neo4j_run(connection, "bad query", neo4j_map(NULL, 0));
+    ck_assert_ptr_ne(results, NULL);
+
+    ck_assert_int_eq(neo4j_check_failure(results), NEO4J_STATEMENT_EVALUATION_FAILED);
+    ck_assert_ptr_ne(neo4j_error_code(results), NULL);
+    ck_assert_str_eq(neo4j_error_code(results), "Neo.ClientError.Sample");
+    ck_assert_str_eq(neo4j_error_message(results), "Sample error");
+    ck_assert_ptr_eq(neo4j_fetch_next(results), NULL);
+    ck_assert_int_eq(errno, NEO4J_STATEMENT_EVALUATION_FAILED);
+    neo4j_close_results(results);
+}
+END_TEST
+
+
 START_TEST (test_run_returns_same_failure_after_connection_close)
 {
     queue_failure(server_ios); // RUN
@@ -850,6 +871,7 @@ TCase* result_stream_tcase(void)
     tcase_add_test(tc, test_run_skips_results_after_connection_close);
     tcase_add_test(tc, test_run_skips_results_after_connection_reset);
     tcase_add_test(tc, test_run_returns_same_failure_after_connection_close);
+    tcase_add_test(tc, test_failed_reset_ack_keeps_server_failure);
     tcase_add_test(tc, test_send_completes);
     tcase_add_test(tc, test_send_returns_fieldnames);
     tcase_add_test(tc, test_send_returns_failure_when_statement_fails);

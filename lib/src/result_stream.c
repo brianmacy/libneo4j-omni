@@ -275,6 +275,7 @@ void result_record_release(result_record_t *record);
 static int set_eval_failure(run_result_stream_t *results,
         const char *src_message_type, const neo4j_value_t *argv, uint16_t argc);
 static void set_failure(run_result_stream_t *results, int error);
+static void replace_failure(run_result_stream_t *results, int error);
 
 int neo4j_set_extra(neo4j_value_t map)
 {
@@ -1239,7 +1240,7 @@ int set_eval_failure(run_result_stream_t *results, const char *src_message_type,
         return 0;
     }
 
-    set_failure(results, NEO4J_STATEMENT_EVALUATION_FAILED);
+    replace_failure(results, NEO4J_STATEMENT_EVALUATION_FAILED);
 
     char description[128];
     snprintf(description, sizeof(description), "FAILURE in %p (response to %s)",
@@ -1249,7 +1250,7 @@ int set_eval_failure(run_result_stream_t *results, const char *src_message_type,
             description, results->logger);
     if (metadata == NULL)
     {
-        set_failure(results, errno);
+        replace_failure(results, errno);
         return -1;
     }
 
@@ -1262,7 +1263,7 @@ int set_eval_failure(run_result_stream_t *results, const char *src_message_type,
     if (neo4j_meta_failure_details(&(results->failure_details), *metadata,
                 &(results->mpool), description, results->logger))
     {
-        set_failure(results, errno);
+        replace_failure(results, errno);
         return -1;
     }
 
@@ -1270,7 +1271,10 @@ int set_eval_failure(run_result_stream_t *results, const char *src_message_type,
 }
 
 
-void set_failure(run_result_stream_t *results, int error)
+// Record `error` as the stream's failure, replacing any earlier one. Only set_eval_failure uses this
+// directly, to turn its own provisional EVALUATION_FAILED into the error that kept it from reading the
+// server's details.
+void replace_failure(run_result_stream_t *results, int error)
 {
     assert(results != NULL);
     assert(error != 0);
@@ -1278,4 +1282,20 @@ void set_failure(run_result_stream_t *results, int error)
     results->streaming = false;
     results->awaiting_records = 0;
     memset(&(results->failure_details), 0, sizeof(results->failure_details));
+}
+
+
+// The first failure is the cause and is kept: a later one (the connection failing while RESET acks the
+// server's FAILURE) must not replace the server's code and message with a transport errno.
+void set_failure(run_result_stream_t *results, int error)
+{
+    assert(results != NULL);
+    assert(error != 0);
+    if (results->failure != 0)
+    {
+        results->streaming = false;
+        results->awaiting_records = 0;
+        return;
+    }
+    replace_failure(results, error);
 }
