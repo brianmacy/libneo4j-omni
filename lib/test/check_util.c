@@ -79,6 +79,13 @@ START_TEST (test_neo4j_basename)
     ck_assert_int_eq(neo4j_basename("bar.baz", buf, sizeof(buf)), 7);
     ck_assert_str_eq(buf, "bar.baz");
 
+    ck_assert_int_eq(neo4j_basename("a", buf, sizeof(buf)), 1);
+    ck_assert_str_eq(buf, "a");
+    ck_assert_int_eq(neo4j_basename("a/", buf, sizeof(buf)), 1);
+    ck_assert_str_eq(buf, "a");
+    ck_assert_int_eq(neo4j_basename("/a", buf, sizeof(buf)), 1);
+    ck_assert_str_eq(buf, "a");
+
     ck_assert_int_eq(neo4j_basename("////", NULL, 0), 1);
     ck_assert_int_eq(neo4j_basename("////", buf, sizeof(buf)), 1);
     ck_assert_str_eq(buf, "/");

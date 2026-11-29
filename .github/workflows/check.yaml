@@ -74,3 +74,37 @@ jobs:
         run: |
           make check
           sudo make install
+
+
+  # AddressSanitizer (incl. use-after-scope) over the same suite. Catches request arrays that go out of scope
+  # before the message is serialized, and reads outside string buffers. Leak detection is off: the tests do not
+  # free every fixture.
+  check-linux-asan:
+    runs-on: ubuntu-latest
+    steps:
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install prerequisites
+        run: |
+          sudo apt-get install -y check
+
+      - name: Configure
+        run: |
+          ./autogen.sh
+          ./configure --disable-tools --disable-werror \
+            "CFLAGS=-g -O1 -fsanitize=address -fsanitize-address-use-after-scope -fno-omit-frame-pointer" \
+            "LDFLAGS=-fsanitize=address"
+
+      - name: Build
+        run: |
+          cd lib/src
+          make libneo4j-client.la
+
+      - name: Test
+        env:
+          ASAN_OPTIONS: detect_leaks=0:abort_on_error=1
+        run: |
+          cd lib/test
+          make check || ( cat test-suite.log ; false )

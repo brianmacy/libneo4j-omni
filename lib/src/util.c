@@ -49,9 +49,10 @@ ssize_t _neo4j_dirname(const char *path, char **buffer, size_t *n)
 {
     assert(n != NULL);
 
-    if (path == NULL)
+    if (path == NULL || *path == '\0')
     {
-        path = "";
+        // empty path: "." (avoids forming/dereferencing a pointer before the string)
+        path = ".";
     }
 
     const char *end = path + strlen(path) - 1;
@@ -116,9 +117,10 @@ ssize_t _neo4j_basename(const char *path, char **buffer, size_t *n)
 {
     assert(n != NULL);
 
-    if (path == NULL)
+    if (path == NULL || *path == '\0')
     {
-        path = "";
+        // empty path: "." (avoids forming/dereferencing a pointer before the string)
+        path = ".";
     }
 
     const char *end = path + strlen(path) - 1;
@@ -129,9 +131,10 @@ ssize_t _neo4j_basename(const char *path, char **buffer, size_t *n)
     for (; p > path && *p != '/'; --p)
         ;
 
-    if (end == p)
+    if (end == p && *p == '/')
     {
-        p = end = (*p == '/')? "/" : ".";
+        // only slashes
+        p = end = "/";
     }
     else if (*p == '/')
     {

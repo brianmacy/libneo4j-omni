@@ -2088,7 +2088,9 @@ int neo4j_set_extra(neo4j_value_t map);
  * @attention This function is available when server protocol is Bolt 3 or higher.
  *
  * @param [connection] The connection.
- * @param [tx_timeout] Transaction timeout in milliseconds. If -1, default to server-side setting (dbms.transaction.timeout)
+ * @param [tx_timeout] Transaction timeout in milliseconds. Any negative value (e.g. -1) omits the timeout so
+ *        the server-side setting (dbms.transaction.timeout) applies. 0 is sent and means no timeout, overriding
+ *        the server default; pass -1, not 0, to get the server default.
  * @param [tx_mode] Transaction mode string: "r" - read, "w" - write. If NULL, defaults to "w".
  * @param [dbname] Name of database in which to exec txn (no effect unless Neo4j 4+)
  * @return A `neo4j_transaction_t` tx. If tx->failed is set, the call failed; check tx->failure_code.

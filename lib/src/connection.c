@@ -1348,38 +1348,39 @@ int initialize(neo4j_connection_t *connection)
 
     struct init_cdata cdata = { .connection = connection, .error = 0 };
 
+    // Function scope, not block scope: neo4j_map()/neo4j_list() keep pointers and the request is sent below.
+    neo4j_map_entry_t auth_token[5];
+    neo4j_value_t patch_bolt[1];
+
     req->type = NEO4J_INIT_MESSAGE;
     if (connection->version < 3)
       {
       req->_argv[0] = neo4j_string(config->client_id);
-      neo4j_map_entry_t auth_token[3] =
-        { neo4j_map_entry("scheme", neo4j_string("basic")),
-          neo4j_map_entry("principal", neo4j_string(config->username)),
-          neo4j_map_entry("credentials", neo4j_string(config->password)) };
+      auth_token[0] = neo4j_map_entry("scheme", neo4j_string("basic"));
+      auth_token[1] = neo4j_map_entry("principal", neo4j_string(config->username));
+      auth_token[2] = neo4j_map_entry("credentials", neo4j_string(config->password));
       req->_argv[1] = neo4j_map(auth_token, 3);
       req->argv = req->_argv;
       req->argc = 2;
       }
     else if (connection->version == 4 && connection->minor_version == 4)
       {
-        neo4j_value_t patch_bolt[1] = {neo4j_string("utc")};
-        neo4j_map_entry_t auth_token[5] =
-          { neo4j_map_entry("user_agent", neo4j_string(config->client_id)),
-            neo4j_map_entry("scheme", neo4j_string("basic")),
-            neo4j_map_entry("principal", neo4j_string(config->username)),
-            neo4j_map_entry("credentials", neo4j_string(config->password)),
-            neo4j_map_entry("patch_bolt", neo4j_list(patch_bolt, 1)) };
+        patch_bolt[0] = neo4j_string("utc");
+        auth_token[0] = neo4j_map_entry("user_agent", neo4j_string(config->client_id));
+        auth_token[1] = neo4j_map_entry("scheme", neo4j_string("basic"));
+        auth_token[2] = neo4j_map_entry("principal", neo4j_string(config->username));
+        auth_token[3] = neo4j_map_entry("credentials", neo4j_string(config->password));
+        auth_token[4] = neo4j_map_entry("patch_bolt", neo4j_list(patch_bolt, 1));
         req->_argv[0] = neo4j_map(auth_token, 5);
         req->argv = req->_argv;
         req->argc = 1;
       }
     else
       {
-        neo4j_map_entry_t auth_token[4] =
-          { neo4j_map_entry("user_agent", neo4j_string(config->client_id)),
-            neo4j_map_entry("scheme", neo4j_string("basic")),
-            neo4j_map_entry("principal", neo4j_string(config->username)),
-            neo4j_map_entry("credentials", neo4j_string(config->password)) };
+        auth_token[0] = neo4j_map_entry("user_agent", neo4j_string(config->client_id));
+        auth_token[1] = neo4j_map_entry("scheme", neo4j_string("basic"));
+        auth_token[2] = neo4j_map_entry("principal", neo4j_string(config->username));
+        auth_token[3] = neo4j_map_entry("credentials", neo4j_string(config->password));
         req->_argv[0] = neo4j_map(auth_token, 4);
         req->argv = req->_argv;
         req->argc = 1;
@@ -1832,13 +1833,15 @@ int neo4j_session_transact(neo4j_connection_t *connection, const char*msg_type, 
     }
 
     req->type = neo4j_message_type_for_type(msg_type);
+    // Function scope, not block scope: neo4j_map() keeps a pointer to the entries and the request is serialized
+    // by neo4j_session_sync below, after the if-block would have ended.
+    neo4j_map_entry_t ent[3];
     if (strcmp(msg_type,"BEGIN") == 0)
     {
-	const neo4j_map_entry_t ent[3] = {
-	    neo4j_map_entry("mode",neo4j_string(tx->mode)),
-	    neo4j_map_entry("db",neo4j_string(tx->dbname == NULL ? "" : tx->dbname)),
-	    neo4j_map_entry("tx_timeout",neo4j_int(tx->timeout))
-	};
+	ent[0] = neo4j_map_entry("mode",neo4j_string(tx->mode));
+	ent[1] = neo4j_map_entry("db",neo4j_string(tx->dbname == NULL ? "" : tx->dbname));
+	ent[2] = neo4j_map_entry("tx_timeout",neo4j_int(tx->timeout));
+	// a negative timeout leaves tx_timeout out (server default); 0 is sent and means no timeout
 	int nent = (tx->timeout >= 0)?3:2;
 	req->_argv[0] = neo4j_map(ent,nent); // extra dictionary
 	req->argv = req->_argv;
