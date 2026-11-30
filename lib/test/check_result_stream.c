@@ -324,6 +324,51 @@ START_TEST (test_malformed_record_releases_refcount)
 END_TEST
 
 
+// G2's per-statement trace reads neo4j_check_failure before neo4j_update_counts and claims no extra wait: the check
+// awaits only the RUN response, never the PULL summary that update_counts awaits. Each check below runs with the
+// PULL response NOT yet queued, so a check that awaited the summary would fail on the empty stream instead.
+START_TEST (test_check_failure_awaits_only_the_run_response)
+{
+    neo4j_result_stream_t *results = neo4j_run(connection, "RETURN 1", neo4j_null);
+    ck_assert_ptr_ne(results, NULL);
+
+    queue_run_success(server_ios); // RUN only
+    ck_assert_int_eq(neo4j_check_failure(results), 0);
+    ck_assert(rb_is_empty(in_rb));
+
+    queue_record(server_ios); // PULL_ALL
+    queue_stream_end_success_with_counts(server_ios); // PULL_ALL
+    struct neo4j_update_counts counts = neo4j_update_counts(results);
+    ck_assert_int_eq(counts.nodes_created, 99);
+    ck_assert_int_eq(neo4j_check_failure(results), 0);
+
+    ck_assert_int_eq(neo4j_close_results(results), 0);
+}
+END_TEST
+
+
+// An IGNORED answer to RUN sets NEO4J_STATEMENT_PREVIOUS_FAILURE when the RUN response arrives, before (and without)
+// the PULL summary, so G2 flags such a statement EXCEPTION[TRUE] with no extra wait.
+START_TEST (test_ignored_run_sets_previous_failure_before_the_summary)
+{
+    neo4j_result_stream_t *results = neo4j_run(connection, "RETURN 1", neo4j_null);
+    ck_assert_ptr_ne(results, NULL);
+
+    queue_message(server_ios, NEO4J_IGNORED_MESSAGE, NULL, 0); // RUN only
+    ck_assert_int_eq(neo4j_check_failure(results), NEO4J_STATEMENT_PREVIOUS_FAILURE);
+    ck_assert(rb_is_empty(in_rb));
+
+    queue_message(server_ios, NEO4J_IGNORED_MESSAGE, NULL, 0); // PULL_ALL
+    struct neo4j_update_counts counts = neo4j_update_counts(results);
+    ck_assert_int_eq(errno, NEO4J_STATEMENT_PREVIOUS_FAILURE);
+    ck_assert_int_eq(counts.nodes_created, 0);
+    ck_assert_int_eq(neo4j_check_failure(results), NEO4J_STATEMENT_PREVIOUS_FAILURE);
+
+    neo4j_close_results(results);
+}
+END_TEST
+
+
 START_TEST (test_run_can_close_immediately_after_fetch)
 {
     neo4j_result_stream_t *results = neo4j_run(connection, "RETURN 1", neo4j_map(NULL, 0));
@@ -860,6 +905,8 @@ TCase* result_stream_tcase(void)
     tcase_add_checked_fixture(tc, setup, teardown);
     tcase_add_test(tc, test_run_returns_results_and_completes);
     tcase_add_test(tc, test_run_can_close_immediately_after_fetch);
+    tcase_add_test(tc, test_check_failure_awaits_only_the_run_response);
+    tcase_add_test(tc, test_ignored_run_sets_previous_failure_before_the_summary);
     tcase_add_test(tc, test_reset_send_failure_drains_queued_requests);
     tcase_add_test(tc, test_malformed_record_releases_refcount);
     tcase_add_test(tc, test_run_returns_fieldnames);
