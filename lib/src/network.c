@@ -214,6 +214,18 @@ void set_socket_options(int fd, const neo4j_config_t *config,
         }
     }
 
+    // Bolt is request/response with small trailing messages (PULL after a RUN larger than the io send buffer goes
+    // out as its own write). With Nagle on, that small write is held until the RUN bytes are ACKed, which costs a
+    // full round trip per statement. Every official Bolt driver sets TCP_NODELAY; the library already coalesces a
+    // burst into one flush, so Nagle buys nothing here.
+    option = 1;
+    if (setsockopt(NEO4J_SOCKOPT_FD(fd), IPPROTO_TCP, TCP_NODELAY,
+                NEO4J_SOCKOPT_VAL(&option), sizeof(int)))
+    {
+        neo4j_log_warn_errno(logger, "setsockopt(TCP_NODELAY)");
+        // continue
+    }
+
     if (config->tcp_keepalive)
     {
         option = 1;
