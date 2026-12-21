@@ -168,6 +168,7 @@ neo4j_connection_t *neo4j_connect(const char *uri_string,
     {
         suffix = uri->scheme + 4;
     }
+    const bool routing_scheme = (strncmp(uri->scheme, "neo4j", 5) == 0);
     if (suffix == NULL || (*suffix != '\0' && strcmp(suffix, "+s") != 0 && strcmp(suffix, "+ssc") != 0))
     {
         errno = NEO4J_UNKNOWN_URI_SCHEME;
@@ -205,6 +206,7 @@ neo4j_connection_t *neo4j_connect(const char *uri_string,
         goto failure;
     }
     config = NULL;
+    connection->routing_context = routing_scheme;
 
     if (initialize(connection))
     {
@@ -1549,8 +1551,11 @@ int initialize(neo4j_connection_t *connection)
     struct init_cdata cdata = { .connection = connection, .error = 0 };
 
     // Function scope, not block scope: neo4j_map()/neo4j_list() keep pointers and the request is sent below.
-    neo4j_map_entry_t auth_token[5];
+    neo4j_map_entry_t auth_token[7];
     neo4j_value_t patch_bolt[1];
+    neo4j_map_entry_t routing_entry[1];
+    char routing_address[NEO4J_MAXHOSTLEN + 8];
+    size_t nauth;
 
     req->type = NEO4J_INIT_MESSAGE;
     if (connection->version < 3)
@@ -1559,7 +1564,8 @@ int initialize(neo4j_connection_t *connection)
       auth_token[0] = neo4j_map_entry("scheme", neo4j_string("basic"));
       auth_token[1] = neo4j_map_entry("principal", neo4j_string(config->username));
       auth_token[2] = neo4j_map_entry("credentials", neo4j_string(config->password));
-      req->_argv[1] = neo4j_map(auth_token, 3);
+      nauth = 3;
+      req->_argv[1] = neo4j_map(auth_token, nauth);
       req->argv = req->_argv;
       req->argc = 2;
       }
@@ -1571,7 +1577,8 @@ int initialize(neo4j_connection_t *connection)
         auth_token[2] = neo4j_map_entry("principal", neo4j_string(config->username));
         auth_token[3] = neo4j_map_entry("credentials", neo4j_string(config->password));
         auth_token[4] = neo4j_map_entry("patch_bolt", neo4j_list(patch_bolt, 1));
-        req->_argv[0] = neo4j_map(auth_token, 5);
+        nauth = 5;
+        req->_argv[0] = neo4j_map(auth_token, nauth);
         req->argv = req->_argv;
         req->argc = 1;
       }
@@ -1581,9 +1588,18 @@ int initialize(neo4j_connection_t *connection)
         auth_token[1] = neo4j_map_entry("scheme", neo4j_string("basic"));
         auth_token[2] = neo4j_map_entry("principal", neo4j_string(config->username));
         auth_token[3] = neo4j_map_entry("credentials", neo4j_string(config->password));
-        req->_argv[0] = neo4j_map(auth_token, 4);
+        nauth = 4;
+        req->_argv[0] = neo4j_map(auth_token, nauth);
         req->argv = req->_argv;
         req->argc = 1;
+      }
+    if (connection->routing_context && connection->version >= 4 &&
+        (connection->version > 4 || connection->minor_version >= 1))
+      {
+        snprintf(routing_address, sizeof(routing_address), "%s:%u", connection->hostname, connection->port);
+        routing_entry[0] = neo4j_map_entry("address", neo4j_string(routing_address));
+        auth_token[nauth++] = neo4j_map_entry("routing", neo4j_map(routing_entry, 1));
+        req->_argv[0] = neo4j_map(auth_token, nauth);
       }
     req->receive = initialize_callback;
     req->cdata = &cdata;

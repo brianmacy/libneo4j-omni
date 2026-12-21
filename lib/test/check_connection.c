@@ -1113,6 +1113,125 @@ START_TEST (test_drains_acks_when_closed)
 END_TEST
 
 
+// The Bolt HELLO `routing` context is what makes a Neo4j cluster member with server-side routing
+// (dbms.routing.default_router=SERVER) forward a write to the leader. neo4j:// sends it from Bolt 4.1 on,
+// carrying the address the client dialled; bolt:// never sends it, so a direct connection stays pinned to
+// its member. Connects with the given scheme and negotiated version, returns the HELLO map the server got.
+static neo4j_value_t hello_map_after_connect(const char *uri, uint32_t version_reply,
+        neo4j_connection_t **connection)
+{
+    rb_append(in_rb, &version_reply, sizeof(version_reply));
+    neo4j_map_entry_t init_metadata_entries[1];
+    init_metadata_entries[0] =
+        neo4j_map_entry("server", neo4j_string("neo4j/5.26.0"));
+    neo4j_value_t map = neo4j_map(init_metadata_entries, 1);
+    queue_message(server_ios, NEO4J_SUCCESS_MESSAGE, &map, 1); // HELLO
+
+    *connection = neo4j_connect(uri, config, 0);
+    ck_assert_ptr_ne(*connection, NULL);
+
+    uint8_t hello[4];
+    rb_extract(out_rb, hello, 4);
+    uint32_t versions[4];
+    rb_extract(out_rb, versions, 16);
+
+    const neo4j_value_t *argv;
+    uint16_t argc;
+    neo4j_message_type_t type = recv_message(server_ios, &mpool, &argv, &argc);
+    ck_assert(type == NEO4J_INIT_MESSAGE);
+    ck_assert_int_eq(argc, 1);
+    ck_assert(neo4j_type(argv[0]) == NEO4J_MAP);
+    return argv[0];
+}
+
+
+START_TEST (test_neo4j_scheme_sends_routing_context_in_hello)
+{
+    neo4j_connection_t *connection;
+    neo4j_value_t hello = hello_map_after_connect(
+            "neo4j://localhost:7687", htonl(0x00000005), &connection);
+
+    neo4j_value_t routing = neo4j_map_get(hello, "routing");
+    ck_assert(neo4j_type(routing) == NEO4J_MAP);
+    char buf[64];
+    ck_assert_str_eq(neo4j_string_value(
+            neo4j_map_get(routing, "address"), buf, sizeof(buf)),
+            "localhost:7687");
+    // the auth entries are unchanged by the extra one
+    ck_assert_str_eq(neo4j_string_value(
+            neo4j_map_get(hello, "principal"), buf, sizeof(buf)), "user");
+    ck_assert_str_eq(neo4j_string_value(
+            neo4j_map_get(hello, "credentials"), buf, sizeof(buf)), "pass");
+
+    neo4j_close(connection);
+}
+END_TEST
+
+
+START_TEST (test_neo4j_scheme_routing_address_carries_the_default_port)
+{
+    neo4j_connection_t *connection;
+    neo4j_value_t hello = hello_map_after_connect(
+            "neo4j://localhost", htonl(0x00000005), &connection);
+
+    char buf[64];
+    ck_assert_str_eq(neo4j_string_value(neo4j_map_get(
+            neo4j_map_get(hello, "routing"), "address"), buf, sizeof(buf)),
+            "localhost:7687");
+
+    neo4j_close(connection);
+}
+END_TEST
+
+
+START_TEST (test_neo4j_scheme_on_bolt_4_4_keeps_patch_bolt_and_adds_routing)
+{
+    neo4j_connection_t *connection;
+    neo4j_value_t hello = hello_map_after_connect(
+            "neo4j://localhost:7687", htonl(0x00000404), &connection);
+
+    ck_assert(neo4j_type(neo4j_map_get(hello, "patch_bolt")) == NEO4J_LIST);
+    char buf[64];
+    ck_assert_str_eq(neo4j_string_value(neo4j_map_get(
+            neo4j_map_get(hello, "routing"), "address"), buf, sizeof(buf)),
+            "localhost:7687");
+
+    neo4j_close(connection);
+}
+END_TEST
+
+
+START_TEST (test_bolt_scheme_sends_no_routing_context_in_hello)
+{
+    neo4j_connection_t *connection;
+    neo4j_value_t hello = hello_map_after_connect(
+            "bolt://localhost:7687", htonl(0x00000005), &connection);
+
+    ck_assert(neo4j_is_null(neo4j_map_get(hello, "routing")));
+    // arming control: the HELLO itself was read (a missing map would also have no routing)
+    char buf[64];
+    ck_assert_str_eq(neo4j_string_value(
+            neo4j_map_get(hello, "principal"), buf, sizeof(buf)), "user");
+
+    neo4j_close(connection);
+}
+END_TEST
+
+
+START_TEST (test_neo4j_scheme_before_bolt_4_1_sends_no_routing_context)
+{
+    // Bolt 4.0's HELLO has no routing field: the server would refuse an unknown one.
+    neo4j_connection_t *connection;
+    neo4j_value_t hello = hello_map_after_connect(
+            "neo4j://localhost:7687", htonl(0x00000004), &connection);
+
+    ck_assert(neo4j_is_null(neo4j_map_get(hello, "routing")));
+
+    neo4j_close(connection);
+}
+END_TEST
+
+
 START_TEST (test_version_specs)
 {
   version_spec_t vs = { 5, 7, 0 };
@@ -1187,6 +1306,11 @@ TCase* connection_tcase(void)
     tcase_add_test(tc, test_cant_continue_after_eproto_in_failure);
     tcase_add_test(tc, test_cant_continue_after_eproto_in_ack_failure);
     tcase_add_test(tc, test_drains_acks_when_closed);
+    tcase_add_test(tc, test_neo4j_scheme_sends_routing_context_in_hello);
+    tcase_add_test(tc, test_neo4j_scheme_routing_address_carries_the_default_port);
+    tcase_add_test(tc, test_neo4j_scheme_on_bolt_4_4_keeps_patch_bolt_and_adds_routing);
+    tcase_add_test(tc, test_bolt_scheme_sends_no_routing_context_in_hello);
+    tcase_add_test(tc, test_neo4j_scheme_before_bolt_4_1_sends_no_routing_context);
     tcase_add_test(tc, test_version_specs);
     return tc;
 }

@@ -79,6 +79,8 @@ struct neo4j_connection
     uint32_t version;
     uint32_t minor_version;
     bool insecure;
+    // neo4j:// scheme: send the Bolt 4.1+ HELLO `routing` context so SSR forwards writes to the leader.
+    bool routing_context;
 
     uint8_t *snd_buffer;
 
