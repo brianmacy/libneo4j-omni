@@ -21,6 +21,19 @@
 #include "../src/buffering_iostream.h"
 #include <check.h>
 #include <errno.h>
+#ifndef _WIN32
+#include "../src/network.h"
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <pthread.h>
+#include <stdlib.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
 
 
 struct received_response
@@ -1274,6 +1287,155 @@ START_TEST (test_version_specs)
 }
 END_TEST
 
+#ifndef _WIN32
+// A real loopback listener, for the socket paths the in-memory stub cannot reach (GDEV-5359).
+static int listen_on_loopback(int backlog, char *servname, size_t n)
+{
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    ck_assert_int_ge(fd, 0);
+    struct sockaddr_in addr = { .sin_family = AF_INET, .sin_port = 0,
+        .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    socklen_t len = sizeof(addr);
+    ck_assert_int_eq(bind(fd, (struct sockaddr *)&addr, len), 0);
+    ck_assert_int_eq(getsockname(fd, (struct sockaddr *)&addr, &len), 0);
+    if (backlog >= 0)
+    {
+        ck_assert_int_eq(listen(fd, backlog), 0);
+    }
+    snprintf(servname, n, "%u", (unsigned int)ntohs(addr.sin_port));
+    return fd;
+}
+
+
+// connect() waited with select(), whose fd_set holds descriptors below 1024: a higher one was written past its end.
+START_TEST (test_connects_with_a_descriptor_above_fd_setsize)
+{
+    struct rlimit lim;
+    ck_assert_int_eq(getrlimit(RLIMIT_NOFILE, &lim), 0);
+    if (lim.rlim_cur < 1100)
+    {
+        lim.rlim_cur = 1100;
+        ck_assert_int_eq(setrlimit(RLIMIT_NOFILE, &lim), 0);
+    }
+    char servname[16];
+    int listener = listen_on_loopback(4, servname, sizeof(servname));
+    int first = open("/dev/null", O_RDONLY);
+    int last = first;
+    while (last < 1030)
+    {
+        last = dup(first);
+        ck_assert_int_ge(last, 0);
+    }
+
+    neo4j_logger_t *logger = neo4j_get_logger(config, "test");
+    int fd = neo4j_connect_tcp_socket("127.0.0.1", servname, config, logger);
+    ck_assert_int_gt(fd, 1024);
+    int peer = accept(listener, NULL, NULL);
+    ck_assert_int_ge(peer, 0);
+    ck_assert_int_eq(write(peer, "x", 1), 1);
+    char c = 0;
+    ck_assert_int_eq(read(fd, &c, 1), 1);
+    ck_assert_int_eq(c, 'x');
+
+    close(peer);
+    close(fd);
+    for (int i = first; i <= last; ++i)
+    {
+        close(i);
+    }
+    close(listener);
+    neo4j_logger_release(logger);
+}
+END_TEST
+
+
+START_TEST (test_refused_connect_reports_the_socket_error)
+{
+    char servname[16];
+    int bound = listen_on_loopback(-1, servname, sizeof(servname)); // bound, never listening
+    neo4j_logger_t *logger = neo4j_get_logger(config, "test");
+    ck_assert_int_eq(neo4j_connect_tcp_socket("127.0.0.1", servname, config, logger), -1);
+    ck_assert_int_eq(errno, ECONNREFUSED);
+    close(bound);
+    neo4j_logger_release(logger);
+}
+END_TEST
+
+
+#ifdef __linux__ // needs Linux dropping the SYN when the accept queue is full, and close() replaceable
+START_TEST (test_connect_times_out)
+{
+    char servname[16];
+    int listener = listen_on_loopback(0, servname, sizeof(servname));
+    neo4j_logger_t *logger = neo4j_get_logger(config, "test");
+    neo4j_config_set_connect_timeout(config, 1);
+    int fds[8];
+    int n = 0;
+    while (n < 8 && (fds[n] = neo4j_connect_tcp_socket("127.0.0.1", servname, config, logger)) >= 0)
+    {
+        ++n;
+    }
+    int errsv = errno;
+    ck_assert_int_lt(n, 8);
+    ck_assert_int_eq(errsv, ETIMEDOUT);
+    while (n > 0)
+    {
+        close(fds[--n]);
+    }
+    close(listener);
+    neo4j_logger_release(logger);
+}
+END_TEST
+
+
+// Counts close() calls on a descriptor that is not open. Replaces the C library's close() in this test program.
+static unsigned int bad_closes;
+int close(int fd)
+{
+    int err = (int)syscall(SYS_close, fd);
+    if (err < 0 && errno == EBADF)
+    {
+        __atomic_add_fetch(&bad_closes, 1, __ATOMIC_SEQ_CST);
+    }
+    return err;
+}
+
+
+static void *accept_and_hang_up(void *arg)
+{
+    int peer = accept(*(int *)arg, NULL, NULL);
+    if (peer >= 0)
+    {
+        close(peer);
+    }
+    return NULL;
+}
+
+
+// The failed TLS stream had closed the socket already; closing its number again could hit another thread's descriptor.
+START_TEST (test_failed_tls_handshake_closes_the_socket_once)
+{
+    unsigned int before = bad_closes;
+    ck_assert_int_eq(close(-1), -1);
+    ck_assert_uint_eq(bad_closes, before + 1); // the counter is live
+    before = bad_closes;
+
+    char servname[16];
+    int listener = listen_on_loopback(4, servname, sizeof(servname));
+    pthread_t server;
+    ck_assert_int_eq(pthread_create(&server, NULL, accept_and_hang_up, &listener), 0);
+    neo4j_config_set_connection_factory(config, &neo4j_std_connection_factory);
+    neo4j_connection_t *conn = neo4j_tcp_connect("127.0.0.1", (unsigned int)atoi(servname), config, 0);
+    ck_assert_ptr_eq(conn, NULL);
+    ck_assert_int_eq(pthread_join(server, NULL), 0);
+    ck_assert_uint_eq(bad_closes, before);
+    close(listener);
+}
+END_TEST
+#endif
+#endif
+
+
 TCase* connection_tcase(void)
 {
     TCase *tc = tcase_create("connection");
@@ -1312,5 +1474,13 @@ TCase* connection_tcase(void)
     tcase_add_test(tc, test_bolt_scheme_sends_no_routing_context_in_hello);
     tcase_add_test(tc, test_neo4j_scheme_before_bolt_4_1_sends_no_routing_context);
     tcase_add_test(tc, test_version_specs);
+#ifndef _WIN32
+    tcase_add_test(tc, test_connects_with_a_descriptor_above_fd_setsize);
+    tcase_add_test(tc, test_refused_connect_reports_the_socket_error);
+#ifdef __linux__
+    tcase_add_test(tc, test_connect_times_out);
+    tcase_add_test(tc, test_failed_tls_handshake_closes_the_socket_once);
+#endif
+#endif
     return tc;
 }

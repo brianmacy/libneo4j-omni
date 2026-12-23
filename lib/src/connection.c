@@ -541,13 +541,17 @@ failure:
     errsv = errno;
     if (ios != NULL)
     {
+        // The stream owns the socket. Closing fd again could close a descriptor another thread has just opened.
         neo4j_ios_close(ios);
     }
+    else
+    {
 #ifdef _WIN32
-    closesocket((SOCKET)fd);
+        closesocket((SOCKET)fd);
 #else
-    close(fd);
+        close(fd);
 #endif
+    }
     errno = errsv;
     return NULL;
 }

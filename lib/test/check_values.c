@@ -1057,6 +1057,56 @@ START_TEST (invalid_path_seq_rel_neg_index_range)
 END_TEST
 
 
+// GDEV-5359: -INT64_MIN overflows, so the range check let it through. The other index is valid.
+START_TEST (invalid_path_seq_rel_min_index_range)
+{
+    neo4j_value_t rel1_type = neo4j_string("Senator");
+    neo4j_value_t rel2_type = neo4j_string("Candidate");
+
+    neo4j_value_t node1_fields[] =
+        { neo4j_identity(1), neo4j_list(NULL, 0), neo4j_map(NULL, 0),
+          neo4j_elementid("1") };
+    neo4j_value_t node1 = neo4j_node(node1_fields);
+
+    neo4j_value_t rel1_fields[] =
+        { neo4j_identity(8), neo4j_identity(2), neo4j_identity(1),
+          rel1_type, neo4j_map(NULL, 0),
+          neo4j_elementid("8"), neo4j_elementid("2"), neo4j_elementid("1") };
+    neo4j_value_t rel1 = neo4j_relationship(rel1_fields);
+
+    neo4j_value_t node2_fields[] =
+        { neo4j_identity(2), neo4j_list(NULL, 0), neo4j_map(NULL, 0),
+          neo4j_elementid("2") };
+    neo4j_value_t node2 = neo4j_node(node2_fields);
+
+    neo4j_value_t rel2_fields[] =
+        { neo4j_identity(9), neo4j_identity(2), neo4j_identity(3),
+          rel2_type, neo4j_map(NULL, 0),
+          neo4j_elementid("9"), neo4j_elementid("2"), neo4j_elementid("3") };
+    neo4j_value_t rel2 = neo4j_relationship(rel2_fields);
+
+    neo4j_value_t node3_fields[] =
+        { neo4j_identity(3), neo4j_list(NULL, 0), neo4j_map(NULL, 0),
+          neo4j_elementid("3") };
+    neo4j_value_t node3 = neo4j_node(node3_fields);
+
+    neo4j_value_t path_nodes[] = { node1, node2, node3 };
+    neo4j_value_t path_rels[] = { rel1, rel2 };
+    neo4j_value_t path_seq[] =
+        { /*neo4j_int(0),*/ neo4j_int(INT64_MIN),
+          neo4j_int(1), neo4j_int(-2),
+          neo4j_int(2) };
+
+    neo4j_value_t path_fields[] =
+        { neo4j_list(path_nodes, 3), neo4j_list(path_rels, 2),
+          neo4j_list(path_seq, 4) };
+    neo4j_value_t value = neo4j_path(path_fields);
+    ck_assert(neo4j_is_null(value));
+    ck_assert_int_eq(errno, NEO4J_INVALID_PATH_SEQUENCE_IDX_RANGE);
+}
+END_TEST
+
+
 START_TEST (struct_value)
 {
     neo4j_value_t field_values[] = { neo4j_int(1), neo4j_string("bernie") };
@@ -1349,6 +1399,7 @@ TCase* values_tcase(void)
     tcase_add_test(tc, invalid_path_seq_rel_index_range);
     tcase_add_test(tc, invalid_path_seq_rel_zero_index_range);
     tcase_add_test(tc, invalid_path_seq_rel_neg_index_range);
+    tcase_add_test(tc, invalid_path_seq_rel_min_index_range);
     tcase_add_test(tc, identity_value);
     tcase_add_test(tc, struct_value);
     tcase_add_test(tc, struct_eq);

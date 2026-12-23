@@ -527,6 +527,58 @@ START_TEST (test_client_configured_timeout_expires_tx_and_keeps_stream)
 END_TEST
 
 
+// GDEV-5359: a FAILURE reply must carry one map. One with no fields was read through argv[0] == NULL. It is a protocol
+// error with no failure code, so a caller cannot mistake it for a coded refusal of the COMMIT.
+static void queue_fieldless_failure(void)
+{
+    queue_message(server_ios, NEO4J_FAILURE_MESSAGE, NULL, 0);
+}
+
+
+START_TEST (test_begin_failure_without_fields_is_an_error)
+{
+    queue_fieldless_failure(); // BEGIN
+    queue_reset_success();     // RESET (ack_failure)
+    neo4j_transaction_t *tx = neo4j_begin_tx(connection, -1, NULL, "neo4j");
+    ck_assert_ptr_ne(tx, NULL);
+    ck_assert_int_eq(neo4j_tx_failure(tx), EPROTO);
+    ck_assert_str_eq(neo4j_tx_failure_code(tx), "");
+    ck_assert(!neo4j_tx_is_open(tx));
+    neo4j_free_tx(tx);
+}
+END_TEST
+
+
+START_TEST (test_commit_failure_without_fields_is_an_error)
+{
+    queue_begin_success(server_ios);
+    neo4j_transaction_t *tx = neo4j_begin_tx(connection, -1, NULL, "neo4j");
+    ck_assert_ptr_ne(tx, NULL);
+    queue_fieldless_failure(); // COMMIT
+    queue_reset_success();     // RESET (ack_failure)
+    ck_assert_int_eq(neo4j_commit(tx), -1);
+    ck_assert_int_eq(neo4j_tx_failure(tx), EPROTO);
+    ck_assert_str_eq(neo4j_tx_failure_code(tx), "");
+    neo4j_free_tx(tx);
+}
+END_TEST
+
+
+START_TEST (test_rollback_failure_without_fields_is_an_error)
+{
+    queue_begin_success(server_ios);
+    neo4j_transaction_t *tx = neo4j_begin_tx(connection, -1, NULL, "neo4j");
+    ck_assert_ptr_ne(tx, NULL);
+    queue_fieldless_failure(); // ROLLBACK
+    queue_reset_success();     // RESET (ack_failure)
+    ck_assert_int_eq(neo4j_rollback(tx), -1);
+    ck_assert_int_eq(neo4j_tx_failure(tx), EPROTO);
+    ck_assert_str_eq(neo4j_tx_failure_code(tx), "");
+    neo4j_free_tx(tx);
+}
+END_TEST
+
+
 TCase* transaction_tcase(void) {
   TCase *tc = tcase_create("transaction");
   tcase_add_checked_fixture(tc, setup, teardown);
@@ -538,5 +590,8 @@ TCase* transaction_tcase(void) {
   tcase_add_test(tc, test_commit_ignored_after_pipelined_failure_fails);
   tcase_add_test(tc, test_rollback_ignored_after_pipelined_failure_succeeds);
   tcase_add_test(tc, test_client_configured_timeout_expires_tx_and_keeps_stream);
+  tcase_add_test(tc, test_begin_failure_without_fields_is_an_error);
+  tcase_add_test(tc, test_commit_failure_without_fields_is_an_error);
+  tcase_add_test(tc, test_rollback_failure_without_fields_is_an_error);
   return tc;
 }

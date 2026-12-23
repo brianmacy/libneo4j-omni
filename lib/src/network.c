@@ -29,7 +29,9 @@
 #include <netinet/tcp.h>
 #include <sys/types.h>
 #include <sys/socket.h>
-#include <sys/select.h>
+#include <limits.h>
+#include <poll.h>
+#include <time.h>
 #include <unistd.h>
 #endif
 
@@ -52,7 +54,10 @@ static int connect_with_timeout(int fd, const struct sockaddr *address,
 #ifdef _WIN32
 static int win32_set_nonblocking(int fd, bool nonblocking,
         neo4j_logger_t *logger);
+#else
+static int wait_writable(int fd, time_t timeout);
 #endif
+static void close_socket(int fd);
 
 
 int neo4j_connect_tcp_socket(const char *hostname, const char *servname,
@@ -111,6 +116,7 @@ int neo4j_connect_tcp_socket(const char *hostname, const char *servname,
         if (err)
         {
             neo4j_log_error(logger, "getnameinfo: %s", gai_strerror(err));
+            close_socket(fd);
             freeaddrinfo(candidate_addresses);
             errno = NEO4J_UNEXPECTED_ERROR;
             return -1;
@@ -127,14 +133,10 @@ int neo4j_connect_tcp_socket(const char *hostname, const char *servname,
         }
         else if (err < 0)
         {
-#ifdef _WIN32
-            /* Win32 only: do not leak the socket handle / addrinfo (the
-             * POSIX path is left exactly as upstream). */
             int errsv = errno;
-            closesocket((SOCKET)fd);
+            close_socket(fd);
             freeaddrinfo(candidate_addresses);
             errno = errsv;
-#endif
             return -1;
         }
 
@@ -142,11 +144,7 @@ int neo4j_connect_tcp_socket(const char *hostname, const char *servname,
         neo4j_log_info(logger, "connection to %s [%s] failed: %s",
                 hostnum, servnum, neo4j_strerror(errno, ebuf, sizeof(ebuf)));
 
-#ifdef _WIN32
-        closesocket((SOCKET)fd);
-#else
-        close(fd);
-#endif
+        close_socket(fd);
         fd = -1;
     }
 
@@ -311,6 +309,7 @@ void set_keepalive_timing(int fd, unsigned int idle, unsigned int interval,
 int connect_with_timeout(int fd, const struct sockaddr *address,
         socklen_t address_len, time_t timeout, neo4j_logger_t *logger)
 {
+#ifdef _WIN32
     struct timeval tv, *tvp = NULL;
 
     if (timeout > 0)
@@ -320,7 +319,6 @@ int connect_with_timeout(int fd, const struct sockaddr *address,
         tvp = &tv;
     }
 
-#ifdef _WIN32
     if (win32_set_nonblocking(fd, true, logger))
 #else
     if (update_socket_flags(fd, O_NONBLOCK, 0, logger))
@@ -366,19 +364,12 @@ int connect_with_timeout(int fd, const struct sockaddr *address,
             neo4j_win32_wsa_fail();
         }
 #else
-        fd_set fdset;
-        FD_ZERO(&fdset);
-        FD_SET(fd, &fdset);
-
-        do
-        {
-            err = select(fd + 1, NULL, &fdset, NULL, tvp);
-        } while (err < 0 && errno == EINTR);
+        err = wait_writable(fd, timeout);
 #endif
 
         if (err < 0)
         {
-            neo4j_log_error_errno(logger, "select");
+            neo4j_log_error_errno(logger, "waiting for connect");
             return -1;
         }
 
@@ -429,6 +420,56 @@ int connect_with_timeout(int fd, const struct sockaddr *address,
 
     return 0;
 }
+
+
+void close_socket(int fd)
+{
+#ifdef _WIN32
+    closesocket((SOCKET)fd);
+#else
+    close(fd);
+#endif
+}
+
+
+#ifndef _WIN32
+// Wait until a non-blocking connect() finishes: 1 when it has (SO_ERROR holds the outcome), 0 on timeout, -1 on error.
+// timeout is in seconds and 0 waits forever. poll(), not select(): an fd_set cannot hold a descriptor of FD_SETSIZE
+// (1024) or higher. An interrupted wait resumes with the time that is left.
+int wait_writable(int fd, time_t timeout)
+{
+    struct pollfd pfd = { .fd = fd, .events = POLLOUT };
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now))
+    {
+        return -1;
+    }
+    const long long deadline = (now.tv_sec + (long long)timeout) * 1000 + now.tv_nsec / 1000000;
+
+    for (;;)
+    {
+        long long left = -1;
+        if (timeout > 0)
+        {
+            left = deadline - (now.tv_sec * 1000LL + now.tv_nsec / 1000000);
+            left = left < 0 ? 0 : (left > INT_MAX ? INT_MAX : left);
+        }
+        int n = poll(&pfd, 1, (int)left);
+        if (n > 0 || (n == 0 && left < INT_MAX))
+        {
+            return n;
+        }
+        if (n < 0 && errno != EINTR)
+        {
+            return -1;
+        }
+        if (clock_gettime(CLOCK_MONOTONIC, &now))
+        {
+            return -1;
+        }
+    }
+}
+#endif
 
 
 #ifdef _WIN32

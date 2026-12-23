@@ -1043,7 +1043,21 @@ int stream_end(run_result_stream_t *results, neo4j_message_type_t type,
         return 0;
     }
 
-    assert(results->failure == 0);
+    if (results->failure == NEO4J_STATEMENT_PREVIOUS_FAILURE)
+    {
+        // The server ignored the RUN, so it must ignore this request too. Any other reply means the two sides are
+        // out of step: fail the connection.
+        neo4j_log_error(logger, "Unexpected %s message received in %p"
+                " (in response to %s, after RUN was ignored)",
+                neo4j_message_type_str(type), (void *)connection, src_message_type);
+        errno = EPROTO;
+        return -1;
+    }
+    if (results->failure != 0)
+    {
+        // The stream failed on the client side; its caller already has that error.
+        return 0;
+    }
 
 #ifndef NEOCLIENT_BUILD
     if (type == NEO4J_FAILURE_MESSAGE)

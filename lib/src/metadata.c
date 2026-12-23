@@ -729,7 +729,7 @@ int extract_string_list(const char * const **strings, unsigned int *nstrings,
     }
     if (neo4j_is_null(listv))
     {
-        assert(!allow_null);
+        // only an optional list gets here: map_get_typed refuses a missing required one
         *strings = NULL;
         *nstrings = 0;
         return 0;

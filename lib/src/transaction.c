@@ -19,6 +19,7 @@
 #include "connection.h"
 #include "neo4j-client.h"
 #include "memory.h"
+#include "metadata.h"
 #include "result_stream.h"
 #include "util.h"
 #include "values.h"
@@ -34,6 +35,7 @@
 neo4j_transaction_t *new_transaction(neo4j_config_t *config, neo4j_connection_t *connection, int timeout, const char *mode, const char *dbname);
 int begin_callback(void *cdata, neo4j_message_type_t type, const neo4j_value_t *argv, uint16_t argc);
 static int drained_callback(neo4j_transaction_t *tx);
+static int failure_reply(neo4j_transaction_t *tx, const char *request, const neo4j_value_t *argv, uint16_t argc);
 static bool is_tx_timeout_code(const char *code);
 int commit_callback(void *cdata, neo4j_message_type_t type, const neo4j_value_t *argv, uint16_t argc);
 int rollback_callback(void *cdata, neo4j_message_type_t type, const neo4j_value_t *argv, uint16_t argc);
@@ -106,6 +108,32 @@ static int drained_callback(neo4j_transaction_t *tx)
   return 0;
 }
 
+// Records the FAILURE reply to BEGIN, COMMIT or ROLLBACK. It must carry one map. A malformed one leaves the failure code
+// empty and reports EPROTO, so the caller cannot take it for a coded server verdict on the transaction.
+static int failure_reply(neo4j_transaction_t *tx, const char *request, const neo4j_value_t *argv, uint16_t argc)
+{
+  char description[128];
+  snprintf(description, sizeof(description), "FAILURE in %p (response to %s)", (void *)tx->connection, request);
+
+  tx->failed = 1;
+  tx->failure_code = neo4j_null;
+  tx->failure_message = neo4j_null;
+  const neo4j_value_t *metadata = neo4j_validate_metadata(argv, argc, description, tx->logger);
+  if (metadata == NULL)
+    {
+      tx->failure = EPROTO;
+    }
+  else
+    {
+      tx->failure = NEO4J_TRANSACTION_FAILED;
+      tx->failure_code = neo4j_map_get(*metadata, "code");
+      tx->failure_message = neo4j_map_get(*metadata, "message");
+    }
+  errno = tx->failure;
+  neo4j_log_error_errno(tx->logger, description);
+  return -1;
+}
+
 int begin_callback(void *cdata, neo4j_message_type_t type, const neo4j_value_t *argv, uint16_t argc)
 {
   assert(cdata != NULL);
@@ -125,15 +153,7 @@ int begin_callback(void *cdata, neo4j_message_type_t type, const neo4j_value_t *
   if ( MESSAGE_TYPE_IS(type,FAILURE) )
 #endif
     {
-      // get FAILURE argv and set tx failure info here
-      tx->failed = 1;
-      tx->failure = NEO4J_TRANSACTION_FAILED;
-      tx->failure_code = neo4j_map_get(argv[0],"code");
-      tx->failure_message = neo4j_map_get(argv[0],"message");
-      errno = tx->failure;
-      neo4j_log_error_errno(tx->logger, "tx begin failed");
-
-      return -1;
+      return failure_reply(tx, "BEGIN", argv, argc);
     }
 
 #ifndef NEOCLIENT_BUILD  
@@ -211,15 +231,7 @@ int commit_callback(void *cdata, neo4j_message_type_t type, const neo4j_value_t 
   if ( MESSAGE_TYPE_IS(type,FAILURE) )
 #endif
     {
-      // get FAILURE argv and set tx failure info here
-      tx->failed = 1;
-      tx->failure = NEO4J_TRANSACTION_FAILED;
-      tx->failure_code = neo4j_map_get(argv[0],"code");
-      tx->failure_message = neo4j_map_get(argv[0],"message");
-      // check here if transaction timed out; if so, set tx->is_expired
-      errno = tx->failure;
-      neo4j_log_error_errno(tx->logger, "tx commit failed");
-      return -1;
+      return failure_reply(tx, "COMMIT", argv, argc);
     }
 #ifndef NEOCLIENT_BUILD  
   if (type == NEO4J_IGNORED_MESSAGE)
@@ -307,15 +319,7 @@ int rollback_callback(void *cdata, neo4j_message_type_t type, const neo4j_value_
   if ( MESSAGE_TYPE_IS(type,FAILURE) )
 #endif
     {
-      // get FAILURE argv and set tx failure info here
-      tx->failed = 1;
-      tx->failure = NEO4J_TRANSACTION_FAILED;
-      tx->failure_code = neo4j_map_get(argv[0],"code");
-      tx->failure_message = neo4j_map_get(argv[0],"message");
-      // check here if transaction timed out; if so, set tx->is_expired
-      errno = tx->failure;
-      neo4j_log_error_errno(tx->logger, "tx rollback failed");
-      return -1;
+      return failure_reply(tx, "ROLLBACK", argv, argc);
     }
 #ifndef NEOCLIENT_BUILD  
   if (type == NEO4J_IGNORED_MESSAGE)

@@ -1093,7 +1093,7 @@ neo4j_value_t neo4j_path(const neo4j_value_t fields[3])
         const struct neo4j_int *idx =
             (const struct neo4j_int *)&(seq->items[i]);
         if (idx->value == 0 || idx->value > rels->length ||
-            -(idx->value) > rels->length)
+            idx->value < -(int64_t)rels->length)
         {
             errno = NEO4J_INVALID_PATH_SEQUENCE_IDX_RANGE;
             return neo4j_null;

@@ -899,6 +899,57 @@ START_TEST (test_run_with_long_statement)
 }
 END_TEST
 
+// GDEV-5359: plan metadata without the optional "identifiers" list aborted on an inverted assert.
+START_TEST (test_run_returns_plan_without_identifiers)
+{
+    neo4j_result_stream_t *results = neo4j_run(connection, "RETURN 1", neo4j_null);
+    ck_assert_ptr_ne(results, NULL);
+
+    neo4j_map_entry_t args[4] =
+        { neo4j_map_entry("version", neo4j_string("CYPHER 5")),
+          neo4j_map_entry("planner", neo4j_string("COST")),
+          neo4j_map_entry("runtime", neo4j_string("SLOTTED")),
+          neo4j_map_entry("EstimatedRows", neo4j_float(1)) };
+    neo4j_map_entry_t step[3] =
+        { neo4j_map_entry("args", neo4j_map(args, 4)),
+          neo4j_map_entry("children", neo4j_list(NULL, 0)),
+          neo4j_map_entry("operatorType", neo4j_string("ProduceResults")) };
+    neo4j_map_entry_t fields[2] =
+        { neo4j_map_entry("type", neo4j_string("r")),
+          neo4j_map_entry("plan", neo4j_map(step, 3)) };
+    neo4j_value_t argv[1] = { neo4j_map(fields, 2) };
+    queue_run_success(server_ios); // RUN
+    queue_message(server_ios, NEO4J_SUCCESS_MESSAGE, argv, 1); // PULL_ALL
+
+    struct neo4j_statement_plan *plan = neo4j_statement_plan(results);
+    ck_assert_ptr_ne(plan, NULL);
+    ck_assert_uint_eq(plan->output_step->nidentifiers, 0);
+    ck_assert_ptr_eq(plan->output_step->identifiers, NULL);
+    neo4j_statement_plan_release(plan);
+    ck_assert_int_eq(neo4j_close_results(results), 0);
+}
+END_TEST
+
+
+// GDEV-5359: a server that ignores the RUN must also ignore its PULL. A SUCCESS there aborted on an assert; it is a
+// protocol error, and the connection must not be reused as if it were in step.
+START_TEST (test_success_after_ignored_run_is_a_protocol_error)
+{
+    neo4j_result_stream_t *results = neo4j_run(connection, "RETURN 1", neo4j_null);
+    ck_assert_ptr_ne(results, NULL);
+
+    queue_message(server_ios, NEO4J_IGNORED_MESSAGE, NULL, 0); // RUN
+    queue_stream_end_success(server_ios); // PULL_ALL
+
+    ck_assert_int_eq(neo4j_check_failure(results), NEO4J_STATEMENT_PREVIOUS_FAILURE);
+    ck_assert(!connection->failed);
+    ck_assert_int_eq(neo4j_close_results(results), -1);
+    ck_assert_int_eq(errno, EPROTO);
+    ck_assert(connection->failed);
+}
+END_TEST
+
+
 TCase* result_stream_tcase(void)
 {
     TCase *tc = tcase_create("result stream");
@@ -912,6 +963,8 @@ TCase* result_stream_tcase(void)
     tcase_add_test(tc, test_run_returns_fieldnames);
     tcase_add_test(tc, test_run_returns_profile);
     tcase_add_test(tc, test_run_returns_plan);
+    tcase_add_test(tc, test_run_returns_plan_without_identifiers);
+    tcase_add_test(tc, test_success_after_ignored_run_is_a_protocol_error);
     tcase_add_test(tc, test_run_returns_failure_when_statement_fails);
     tcase_add_test(tc, test_run_returns_failure_during_streaming);
     tcase_add_test(tc, test_run_fails_on_unexpected_ignored_during_streaming);
